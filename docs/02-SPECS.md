@@ -101,10 +101,11 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
   1. Immediately cancel the active LLM token-streaming task.
   2. Truncate the last assistant transcript turn to `utteranceUntilInterrupt` so conversation history accurately reflects what the caller actually heard.
   3. Process the caller's new utterance immediately.
-- **Silence / Unclear Speech (`FR-13`):**
-  - Empty or unintelligible transcript → Retry 1: *"Sorry, I didn't quite catch that — could you repeat that for me?"*
-  - Second consecutive silence/garble → Retry 2: *"I'm having a little trouble hearing you. Are you still there?"*
-  - Third consecutive failure → Save verified draft (if any), say *"It sounds like we may have a bad connection. I've saved your progress — feel free to call back anytime to pick right up. Take care!"*, and send Twilio `end`.
+- **Silence / Unclear Speech — No Question Looping (`FR-13`):**
+  - **Hard Anti-Loop Rule:** Never repeat the full previous question continuously when the caller is silent. Wait patiently without emitting unprompted turns; only use short, varied check-ins after explicit silence timeouts.
+  - Empty/unintelligible audio or 12s silence → Check-in 1: *"Take your time — I'm still here whenever you're ready."* (or *"Sorry, I didn't catch that — could you repeat it?"* if garbled).
+  - Second consecutive 12s silence/garble → Check-in 2: *"Just checking — are you still on the line?"*
+  - Third consecutive silence (8s more) → Save verified draft (if any), say *"It sounds like we may have lost connection. I've saved your progress — feel free to call back anytime. Take care!"*, and send Twilio `{"type": "end"}`.
 - **Unexpected Hang-Up / Draft Recovery (`J6`):**
   - When WebSocket closes before `CLAIM_SUBMIT` completes:
     - If `is_verified == True` AND at least 1 incident field or photo was collected → persist/update record with `status = "draft"`, `dropped_at = now()`, emit dashboard update (`Draft — Call Dropped`).
