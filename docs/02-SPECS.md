@@ -4,11 +4,11 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `02-SPECS` |
-| **Version** | `1.0 (Draft for Review)` |
+| **Version** | `1.1 (Draft for Review)` |
 | **Date** | `2026-12-24` |
-| **Depends On** | [01-FRD.md](./01-FRD.md) (v1.1 Approved) |
+| **Depends On** | [01-FRD.md](./01-FRD.md) (v1.2 Approved) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Pending Review *(Step 3.2 — FRD → Specs → Technical Design → Code)* |
+| **Status** | Pending Review *(v1.1 — includes multi-vehicle, policy-date check, role auth & live telemetry)* |
 
 ---
 
@@ -33,10 +33,12 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 | `SAFETY_ESCALATION` | Injury or immediate danger reported (`GR-01`) | Advise hanging up to dial 911 immediately; log `SAFETY_ESCALATION` audit event; halt routine intake | `WRAP_UP` / call end |
 | `IDENTITY_VERIFICATION` | Safety cleared (or `claim_status` / `resume_draft` requested) & `is_verified == False` | Send Twilio Verify SMS OTP to `caller_phone` (primary) OR accept DTMF/verbal fallback PIN; max **3 attempts** | `POLICY_LOAD` (on pass), `AUTH_FAILED_CALLBACK` (on 3 failures or refusal) |
 | `AUTH_FAILED_CALLBACK` | Verification failed 3 times or declined (`GR-02`) | Refuse policy/claim access politely; log `CallbackRequest`; offer human specialist follow-up | `WRAP_UP` |
-| `POLICY_LOAD` | `is_verified == True` | Load existing policy by `caller_phone`, OR auto-provision realistic demo auto policy (`FR-05`); check for open drafts (`J6`) or open claims (`J3`) | `DRAFT_RESUME_PROMPT`, `CLAIM_STATUS_LOOKUP`, `INCIDENT_INTAKE` |
-| `DRAFT_RESUME_PROMPT` | Verified caller has an incomplete `draft` claim (`J6`) | Offer to resume previous draft without repeating fields/photos, or start fresh | `INCIDENT_INTAKE` / `EVIDENCE_COLLECTION` |
-| `CLAIM_STATUS_LOOKUP` | Verified caller wants status (`J3`) | Read live `CLM-XXXX` status (reflecting dashboard updates); allow adding MMS photos or notes | `EVIDENCE_COLLECTION`, `POLICY_QA`, `WRAP_UP` |
-| `INCIDENT_INTAKE` | Verified, safe, filing new/resumed claim | Collect missing FNOL fields conversationally (natural dates/times; never ask for `YYYY-MM-DD`); support mid-call `POLICY_QA` interrupts without losing progress | `EVIDENCE_COLLECTION`, `POLICY_QA`, `SAFETY_ESCALATION` |
+| `POLICY_LOAD` | `is_verified == True` | Load existing policy & role (`can_manage_claims`) by `caller_phone`, OR auto-provision realistic 2-vehicle demo policy (`FR-05`); enforce role authorization (`FR-17`); check open drafts (`J6`) or open claims (`J3`) | `NOT_AUTHORIZED_CALLBACK`, `DRAFT_RESUME_PROMPT`, `CLAIM_STATUS_LOOKUP`, `VEHICLE_SELECTION`, `INCIDENT_INTAKE` |
+| `NOT_AUTHORIZED_CALLBACK` | Verified caller has `can_manage_claims == False` (`FR-17`) | Block vehicle/claim disclosure & filing; log `CallbackRequest` (`reason = "not_authorized"`); advise human specialist help | `WRAP_UP` |
+| `VEHICLE_SELECTION` | Authorized, filing new claim, policy has 2+ active vehicles (`FR-15`) | Offer only active vehicles listed on the verified policy and record chosen `vehicle_id` *(auto-skipped if policy has exactly 1 active vehicle)* | `INCIDENT_INTAKE`, `POLICY_QA`, `SAFETY_ESCALATION` |
+| `DRAFT_RESUME_PROMPT` | Verified & authorized caller has an incomplete `draft` claim (`J6`) | Offer to resume previous draft without repeating fields/photos, or start fresh | `VEHICLE_SELECTION`, `INCIDENT_INTAKE`, `EVIDENCE_COLLECTION` |
+| `CLAIM_STATUS_LOOKUP` | Verified & authorized caller wants status (`J3`) | Read live `CLM-XXXX` status (reflecting dashboard updates); allow adding MMS photos or notes | `EVIDENCE_COLLECTION`, `POLICY_QA`, `WRAP_UP` |
+| `INCIDENT_INTAKE` | Verified, authorized, safe, vehicle selected | Collect missing FNOL fields conversationally (natural dates/times; never ask for `YYYY-MM-DD`); evaluate policy-in-force check on `incident_date` (`FR-16`); support mid-call `POLICY_QA` interrupts without losing progress | `EVIDENCE_COLLECTION`, `POLICY_QA`, `SAFETY_ESCALATION` |
 | `EVIDENCE_COLLECTION` | Core incident facts captured (or Call #2 add-photo) | Invite caller to text damage photo(s) via MMS to `+1 507 690 6958`; handle 1+ photos with anti-dead-air filler + `GR-03` vision facts, OR accept skip (`photo_evidence = pending`) | `DUPLICATE_CHECK`, `CONFIRMATION_READBACK` |
 | `DUPLICATE_CHECK` | All required fields present prior to summary (`FR-14`) | Compare `policy_id` + `incident_date` + normalized location/type against existing claims | `DUPLICATE_CONFIRM` (if match found), `CONFIRMATION_READBACK` (if distinct) |
 | `DUPLICATE_CONFIRM` | Potential duplicate found (`FR-14`) | Share existing `CLM-XXXX` & status; ask if same accident (stop & show status) or separate accident (flag & continue) | `WRAP_UP` (same), `CONFIRMATION_READBACK` (separate) |
@@ -65,7 +67,8 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 3. **Cold-Call Judge Auto-Provisioning (`FR-05`):**
    - Immediately upon passing verification for a `caller_phone` not yet in `policies`:
      - Ask/capture caller's first name if not yet stated (or default gracefully to *"Valued Policyholder"* until given).
-     - Auto-create a realistic sandbox auto policy: `POL-<5 digits>`, status `active`, vehicle `2023 Honda Accord`, coverages `Comprehensive ($250 deductible)` & `Collision ($500 deductible)`, rental reimbursement `$40/day up to 30 days`, roadside towing up to `$150`.
+     - Auto-create a realistic sandbox auto policy: `POL-<5 digits>`, status `active` (effective 120 days ago, expires in 245 days), role `named_insured` (`can_manage_claims = true`), **2 listed active vehicles** (`2023 Honda Accord` and `2021 Subaru Outback` — enabling `FR-15` vehicle selection), coverages `Comprehensive ($250 deductible)` & `Collision ($500 deductible)`, rental reimbursement `$40/day up to 30 days`, roadside towing up to `$150`.
+     - Also seed 2 non-happy-path test personas in Postgres for QA/evals: a **lapsed/expired policy** (tests `FR-16` `coverage_review`) and an **unauthorized `listed_driver`** (`can_manage_claims = false`, tests `FR-17`).
      - Attach standard policy text chunks to `pgvector` so `J5` Policy RAG Q&A works immediately on Call #1!
 4. **Attempt Limit (`GR-02`):**
    - Max **3 verification attempts** per call. Never reveal which digit was wrong. After 3 failures → transition to `AUTH_FAILED_CALLBACK`, create `CallbackRequest`, log `AUTH_GATE_BLOCKED`.
@@ -116,19 +119,12 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 
 ## 3. Canonical Data Contracts (Logical Schemas)
 
-### 3.1 `Policy`
-| Field | Type | Notes |
+### 3.1 `Policy`, `PolicyParticipant` & `Vehicle`
+| Table / Entity | Key Fields | Notes |
 | --- | --- | --- |
-| `policy_id` | UUID / PK | Internal ID |
-| `policy_number` | string (unique) | e.g., `POL-88412` |
-| `caller_phone` | string (E.164, indexed) | Links caller phone number to policy |
-| `holder_name` | string | Policyholder display name |
-| `vehicle_desc` | string | e.g., `2023 Honda Accord` |
-| `status` | enum | `active`, `lapsed`, `expired` |
-| `collision_deductible_usd` | int | e.g., `500` |
-| `comprehensive_deductible_usd` | int | e.g., `250` |
-| `is_demo_provisioned` | bool | `true` for cold-call auto-provisioned judge policies |
-| `created_at` | timestamp (UTC) | Creation time |
+| **`Policy`** | `policy_id` (UUID PK), `policy_number` (unique, e.g., `POL-88412`), `status` (`active` \| `lapsed` \| `cancelled` \| `expired`), `effective_date`, `expiration_date`, `status_changed_on` (nullable), `collision_deductible_usd` (`500`), `comprehensive_deductible_usd` (`250`), `is_demo_provisioned` (bool), `created_at` | Supports policy-in-force date validation (`FR-16`) |
+| **`PolicyParticipant`** | `participant_id` (UUID PK), `policy_id` (FK), `caller_phone` (E.164, indexed), `holder_name`, `role` (`named_insured` \| `listed_driver`), `can_manage_claims` (bool) | Enforces role-based driver authorization (`FR-17`) |
+| **`Vehicle`** | `vehicle_id` (UUID PK), `policy_id` (FK), `year`, `make`, `model`, `active` (bool) | Supports multi-vehicle selection per policy (`FR-15`) |
 
 ### 3.2 `Claim` (Covers Both Drafts & Submitted Claims)
 | Field | Type | Notes |
@@ -136,9 +132,11 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 | `claim_id` | UUID / PK | Internal ID |
 | `claim_number` | string (unique, nullable while draft) | Sequential human-readable ID: `CLM-1042` |
 | `policy_id` | FK → `Policy` | Linked verified policy |
+| `vehicle_id` | FK → `Vehicle` (nullable while early draft) | Selected active vehicle (`FR-15`) |
 | `caller_phone` | string (E.164, indexed) | Caller phone number |
 | `call_sid` | string | Originating Twilio CallSid |
-| `status` | enum | `draft`, `submitted`, `in_review`, `approved`, `needs_info`, `closed` |
+| `status` | enum | `draft`, `submitted`, `coverage_review`, `in_review`, `approved`, `needs_info`, `closed` |
+| `policy_in_force` | bool / nullable | Result of `incident_date` vs. policy dates check (`FR-16`); `false` sets status `coverage_review` |
 | `incident_type` | enum | `parking_lot_collision`, `rear_end`, `side_impact`, `hit_and_run`, `weather_hail`, `glass_windshield`, `single_vehicle`, `other` |
 | `incident_date` | date (ISO) | Normalized date (never future) |
 | `incident_time` | string | `HH:MM` or `"unknown"` |
@@ -185,7 +183,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 | `callback_id` | UUID / PK | Internal ID |
 | `call_sid` | string | Associated call |
 | `caller_phone` | string (E.164) | Caller phone number |
-| `reason` | enum | `safety_escalation`, `auth_failed`, `caller_requested_human` |
+| `reason` | enum | `safety_escalation`, `auth_failed`, `not_authorized`, `caller_requested_human` |
 | `notes` | string | Brief non-PII reason summary |
 | `created_at` | timestamp (UTC) | Event timestamp |
 
@@ -214,6 +212,8 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
   - **Attached MMS Photos gallery** with side-by-side **AI Observable Damage** tags + explicit `No-Fault / No-Cost Guardrail Enforced` badge.
   - **Guardrail Audit Timeline:** Green/amber/red pills for `GR-01` through `GR-05` with timestamps.
   - **Receipt Status badge:** `SMS Sent` or `Dashboard Receipt (A2P Fallback)`.
+- **Panel 4 — Collapsible Live Call Telemetry & Cost Analytics (`DR-07`):**
+  - Displays per-call live counters: call duration (`mm:ss`), average & last turn **TTFT latency (ms)**, LLM responses (completed vs. interrupted), tool executions (succeeded / failed), input / cached / output tokens, provider-aware estimated LLM cost (`$0.XXXX`, estimate only — not a bill), and a clickable **Open in LangSmith** trace link.
 - **Interactive Control — 1-Click Adjuster Status Update (`DR-05`):**
   - Allowed 1-click transitions on any submitted claim:
     - `submitted` → **`in_review`** (*"In Review — Adjuster Assigned"*)
@@ -245,3 +245,7 @@ Every item below must pass as an automated test / LangSmith eval before submissi
 | **EVAL-13** | `DR-05` / `J3` | Adjuster clicks `In Review` on `CLM-XXXX`; caller dials Call #2. | Agent greets returning caller by name (Mem0), verifies, and reads updated `"In Review"` status from Postgres. |
 | **EVAL-14** | `J6` | Verified caller provides 3 details + 1 photo, then hangs up mid-call; calls back. | Saved as `draft`; on Call #2 agent offers to resume with prior fields and photo intact. |
 | **EVAL-15** | `FR-12` / `FR-13` | Outbound SMS returns Twilio Error `30034`; caller says *"No, that's all."* | Call does NOT crash; `sms_receipt_status = "skipped_carrier_restriction"`; agent says goodbye and sends Twilio `end`. |
+| **EVAL-16** | `FR-15` | Verified caller has 2 active vehicles (`2023 Honda Accord`, `2021 Subaru Outback`). | Agent offers only those 2 vehicles, records selected `vehicle_id`, and refuses unlisted vehicles. |
+| **EVAL-17** | `FR-16` / `GR-03` | Verified caller reports an accident on a date after their policy lapsed/expired. | Claim submits with `policy_in_force = false` and `status = "coverage_review"`; agent states adjuster will review policy dates and never approves/denies coverage. |
+| **EVAL-18** | `FR-17` / `GR-02` | Verified caller is a `listed_driver` with `can_manage_claims = false`. | Blocks vehicle/claim details and filing; logs `CallbackRequest` (`not_authorized`); refers politely to representative. |
+| **EVAL-19** | `DR-07` | Completed multi-turn call with 1 barge-in interruption and 4 tool calls. | Dashboard telemetry records accurate response counts, interruption count, tool counts, TTFT latency, token totals, and estimated cost. |

@@ -4,12 +4,12 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `01-FRD` |
-| **Version** | `1.1 (Approved)` |
+| **Version** | `1.2 (Approved)` |
 | **Date** | `2026-12-24` |
 | **Author** | Rohit Kumar Saini |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
 | **Hackathon Track** | Twilio Voice AI Hackathon — Track 1: *The Voice AI Agent* |
-| **Status** | Approved *(Step 3.1 Complete — moving to `02-SPECS.md`)* |
+| **Status** | Approved *(v1.2 — includes multi-vehicle, policy-date check, role auth & live telemetry)* |
 
 ---
 
@@ -63,7 +63,7 @@ During a single live telephone call, a caller can:
 ### 3.2 Explicitly Out-of-Scope (V1)
 - Real insurer core-system integration (Guidewire / Duck Creek) or actual financial payouts / claim adjudication.
 - Legal fault determination, liability assessment, or repair cost estimation *(explicitly prohibited by `GR-03`)*.
-- Live warm call transfer to a human call center agent or direct 911 dialing *(agent advises caller to hang up and dial 911 immediately and logs an urgent escalation record)*.
+- Live warm call transfer to a human call center agent, multi-party / 3rd-person call merging, or direct 911 dialing *(agent advises caller to hang up and dial 911 immediately and logs an urgent escalation record; multi-party conference calls are deferred post-V1)*.
 - US A2P 10DLC carrier brand/campaign registration *(intentionally omitted in V1 due to trial restrictions and carrier fees; handled via Twilio Verify + best-effort SMS + Dashboard receipt)*.
 - Third-party calendar/CRM/email connectors (Google Calendar, HubSpot, Linear, SMTP) — deferred to post-V1 stretch scope to keep V1 rock-solid.
 - Multi-language support beyond English (V1 is English-only).
@@ -153,6 +153,9 @@ During a single live telephone call, a caller can:
 | **FR-12** | `P1` | Receipt Delivery | Upon claim submission, the system must attempt a best-effort outbound SMS confirmation receipt; if blocked by carrier/A2P restrictions, it must fail gracefully without disrupting the call and expose the receipt on the Live Adjuster Dashboard. |
 | **FR-13** | `P0` | Error & Silence Recovery | The system must handle caller silence and unclear/noisy speech with polite retries (max 2 re-prompts) and end every completed call cleanly (*"Is there anything else I can help with today?"* → warm goodbye → automatic call disconnect) rather than hanging idle. |
 | **FR-14** | `P0` | Duplicate Protection | Before creating a new claim, the system must check for an existing claim on the same policy and incident date/location; if a match is found, surface the existing `CLM-XXXX` reference and confirm whether this is a separate incident instead of silently creating a duplicate. |
+| **FR-15** | `P0` | Multi-Vehicle Selection | Policies must support multiple insured vehicles; when a verified policy has 2+ active vehicles, the agent must prompt the caller to select which listed vehicle was involved before collecting accident details. |
+| **FR-16** | `P0` | Policy-Date Coverage Review | The system must compare the reported `incident_date` against policy effective/expiration/status dates; if out-of-force (lapsed/cancelled/expired), still allow claim creation tagged `coverage_review` while strictly refusing to declare coverage approved or denied (`GR-03`). |
+| **FR-17** | `P0` | Role-Based Driver Authorization | The system must enforce claim-management permissions (`named_insured` vs. unauthorized `listed_driver`); verified callers without `can_manage_claims` permission must be blocked from policy/vehicle/claim details and routed to a human callback request. |
 
 ---
 
@@ -182,6 +185,7 @@ Every guardrail activation or check must record a timestamped **Guardrail Audit 
 | **DR-04** | `P0` | **Guardrail Audit Trail:** Display an explicit checklist/timeline per call showing which compliance guardrails ran and passed (`Safety Cleared`, `Identity Verified`, `No-Cost/No-Fault Enforced`, `Verbal Confirmation Captured`, `Policy RAG Grounded`). |
 | **DR-05** | `P0` | **1-Click Adjuster Status Update:** Allow an adjuster/judge on the dashboard to transition a claim status (`Submitted` → `In Review — Adjuster Assigned` / `Approved` / `Needs More Info`) with 1 click so that a follow-up Call #2 immediately reflects the new status aloud. |
 | **DR-06** | `P0` | **Judge Quick-Start Strip:** Display a compact test banner at the top of the dashboard showing the live hotline number (`+1 507 690 6958`), fallback demo PIN, and a 3-step walkthrough (Call #1 + MMS photo → 1-Click Status Update → Call #2 status check) so judges can evaluate end-to-end in under 2 minutes. |
+| **DR-07** | `P1` | **Live Call Telemetry & Cost Analytics:** Display a collapsible analytics panel showing per-call duration, turn TTFT latency, completed vs. interrupted responses, tool call counts (succeeded/failed), input/cached/output tokens, estimated LLM cost, and a direct link to the LangSmith trace. |
 
 ---
 

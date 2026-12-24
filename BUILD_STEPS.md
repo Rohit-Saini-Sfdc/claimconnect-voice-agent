@@ -74,8 +74,8 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 **Status:** In Progress *(2026-12-24 — strictly no code until all 3 docs are reviewed & signed off)*
 
 - [x] **3.0 — 3-Round Requirements & Architecture Grill:** Locked in hybrid Twilio Verify + PIN fallback, unknown judge demo policy auto-provisioning, mid-call MMS + skip path, all 6 user journeys (`J1`–`J6`), all 5 deterministic guardrails (`GR-01`–`GR-05`), live Adjuster Review Dashboard with 1-click status updates, model-agnostic LLM factory (Google Gemini default + OpenAI/Claude swap), Postgres + `pgvector` + Mem0, LangSmith evals, and Railway hosting.
-- [x] **3.1 — Functional Requirements Document ([docs/01-FRD.md](./docs/01-FRD.md)):** Approved v1.1 (added `FR-13` silence/wrap-up, `FR-14` duplicate protection, and `DR-06` Judge Quick-Start Strip).
-- [x] **3.2 — Product & Behavioral Specifications ([docs/02-SPECS.md](./docs/02-SPECS.md)):** Drafted and pushed for review (16-stage state machine, exact behavioral/edge-case contracts, logical data schemas, dashboard spec, and 15-case LangSmith guardrail eval matrix).
+- [x] **3.1 — Functional Requirements Document ([docs/01-FRD.md](./docs/01-FRD.md)):** Approved v1.2 (added `FR-13`–`FR-17` & `DR-06`–`DR-07`: silence/wrap-up, duplicate protection, multi-vehicle selection, policy-date coverage review, role-based driver auth, judge quick-start strip, and live call telemetry/cost analytics).
+- [x] **3.2 — Product & Behavioral Specifications ([docs/02-SPECS.md](./docs/02-SPECS.md)):** Updated v1.1 and pushed for review (18-stage state machine, exact behavioral/edge-case contracts, normalized data schemas, live dashboard + telemetry spec, and 19-case LangSmith guardrail eval matrix).
 - [ ] **3.3 — Technical Design Document (`docs/03-TECH-DESIGN.md`):** System architecture, Twilio Conversation Relay / Verify / MMS protocol flows, LangGraph graph topology, Postgres/`pgvector` + Mem0 schema, LangSmith eval design, security, and phased implementation plan.
 
 ---
