@@ -13,7 +13,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 | Step | Milestone | Status | Date |
 | --- | --- | --- | --- |
 | Step 0 | Hackathon Research, Use Case Selection & Repo Creation | Done | 2026-12-21 – 2026-12-24 |
-| Step 1 | Enroll in Hackathon & Set Up Twilio Account | In Progress | 2026-12-24 |
+| Step 1 | Enroll in Hackathon & Set Up Twilio Account | Almost Done (1.1–1.3 done) | 2026-12-24 |
 | Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Pending | — |
 | Step 3 | Detailed Architecture & Conversation Flow Design | Pending | — |
 | Step 4 | Incremental Build & Local End-to-End Call Testing | Pending | — |
@@ -41,12 +41,12 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 ---
 
 ## Step 1: Enroll in Hackathon & Set Up Twilio Account
-**Status:** In Progress *(2026-12-24)*
+**Status:** Almost Done *(2026-12-24)*
 
 - [x] **1.1 — Enroll on Devpost:** Joined the Twilio Voice AI Hackathon individually (`https://devpost.com/submit-to/31893-twilio-voice-ai-hackathon/manage/submissions`).
-- [ ] **1.2 — Create Personal Twilio Account:** Sign up at https://www.twilio.com/try-twilio, verify email and personal cell number (registers as a Verified Caller ID for initial testing).
-- [ ] **1.3 — Request $25 Hackathon Promo Code:** Submit the Twilio credit request form on https://twilio.devpost.com/resources *(deadline: Jan 22, 2027; one per entrant)*.
-- [ ] **1.4 — Verify Twilio Console Access:** Confirm login to `console.twilio.com` and locate `Account SID` and `Auth Token` *(kept strictly in local `.env` — never committed to Git)*.
+- [x] **1.2 — Personal Twilio Account:** Confirmed existing Twilio account is active (`Trial balance: $10.82`, `36 days remaining` — plenty for local dev & testing until promo credits arrive).
+- [x] **1.3 — Request $25 Hackathon Promo Code:** Submitted the Twilio credit request Google Form for **Track 1 (The Voice AI Agent)** on Dec 24, 2026. *(Note: Form indicated promo code distribution is paused until **Jan 5, 2027**.)*
+- [ ] **1.4 — Verify Twilio Console Access & Existing Phone Number:** Confirm access to `Account SID` / `Auth Token` (kept local only) and check whether a Twilio phone number is already provisioned on the account.
 
 **Notes / Outcomes:**
 - **Devpost Enrolled (2026-12-24):** Confirmed via welcome email. Key official rules noted:
@@ -54,6 +54,9 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
   - AI tools are allowed for coding, planning, and writing; submission must show a real working agent.
   - **Post-deadline freeze:** Do **not** edit the repo, video, or linked materials after **Jan 25, 2027, 5:00 PM PT** (fork/copy the repo if continuing work afterward).
   - Official Twilio Hackathon Discord: https://discord.gg/bss29kMnG2
+- **Twilio Account & Credits (2026-12-24):**
+  - Existing Twilio trial account has **$10.82** balance and **36 days** left (covers past Jan 25).
+  - Can build & test locally on the trial account right away (using Verified Caller ID), then redeem the $25 promo code once distribution resumes after **Jan 5, 2027** to upgrade the account before judge testing.
 
 ---
 
