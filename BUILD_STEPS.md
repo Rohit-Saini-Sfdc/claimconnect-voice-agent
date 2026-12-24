@@ -1,0 +1,72 @@
+# ClaimConnect Voice Agent — Step-by-Step Build Log
+
+A chronological, step-by-step record of how **ClaimConnect Voice Agent** is being built from scratch for the **Twilio Voice AI Hackathon** (Track 1: *The Voice AI Agent*).
+
+- **Repository:** https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent
+- **Hackathon:** https://twilio.devpost.com (Submission deadline: Jan 25, 2027, 5:00 PM PT)
+- **Use Case:** Auto Insurance First Notice of Loss (FNOL) Voice Agent — real-time phone call with safety-first triage, identity verification, mid-call MMS damage photo submission, strict no-fault/no-repair-cost guardrails, verbal confirmation gate, claim creation, and SMS receipt.
+
+---
+
+## Progress Overview
+
+| Step | Milestone | Status | Date |
+| --- | --- | --- | --- |
+| Step 0 | Hackathon Research, Use Case Selection & Repo Creation | Done | 2026-12-21 – 2026-12-24 |
+| Step 1 | Enroll in Hackathon & Set Up Twilio Account | In Progress | 2026-12-24 |
+| Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Pending | — |
+| Step 3 | Detailed Architecture & Conversation Flow Design | Pending | — |
+| Step 4 | Incremental Build & Local End-to-End Call Testing | Pending | — |
+| Step 5 | Deployment, Observability & Evals | Pending | — |
+| Step 6 | Demo Video & Devpost Submission | Pending | — |
+
+---
+
+## Step 0: Hackathon Research, Use Case Selection & Repo Creation
+**Status:** Done *(2026-12-21 – 2026-12-24)*
+
+- [x] Reviewed Twilio Voice AI Hackathon requirements, Track 1 (*The Voice AI Agent*), rules, prizes, and 4 judging criteria (Technological Implementation, Design, Potential Impact, Innovation & Presentation).
+- [x] Studied Twilio voice architecture options (Conversation Relay vs. Twilio Agent Connect vs. Media Streams) and the TwilioDevs Voice + MMS reference demo.
+- [x] Selected baseline FDE-aligned stack:
+  - **Voice / Telephony:** Twilio Conversation Relay (+ Programmable Messaging for mid-call MMS / outbound SMS + Verify)
+  - **Runtime & Orchestration:** Python + FastAPI + LangGraph
+  - **LLM:** OpenAI GPT-4o / GPT-4.1 or Claude *(to be finalized in design step)*
+  - **Memory:** Mem0 or Postgres + pgvector *(to be finalized in design step)*
+  - **Observability:** LangSmith + structured logging
+  - **Deployment:** Railway / Render / Fly.io *(to be finalized in design step)*
+- [x] Locked in the personal solo project concept: **ClaimConnect Voice Agent** (Auto Insurance FNOL).
+- [x] Created public GitHub repository: `https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent`.
+- [x] Initialized this `BUILD_STEPS.md` log to document every step incrementally.
+
+---
+
+## Step 1: Enroll in Hackathon & Set Up Twilio Account
+**Status:** In Progress *(2026-12-24)*
+
+- [ ] **1.1 — Enroll on Devpost:** Join the Twilio Voice AI Hackathon individually at https://twilio.devpost.com.
+- [ ] **1.2 — Create Personal Twilio Account:** Sign up at https://www.twilio.com/try-twilio, verify email and personal cell number (registers as a Verified Caller ID for initial testing).
+- [ ] **1.3 — Request $25 Hackathon Promo Code:** Submit the Twilio credit request form on https://twilio.devpost.com/resources *(deadline: Jan 22, 2027; one per entrant)*.
+- [ ] **1.4 — Verify Twilio Console Access:** Confirm login to `console.twilio.com` and locate `Account SID` and `Auth Token` *(kept strictly in local `.env` — never committed to Git)*.
+
+**Notes / Outcomes:**
+- *(To be recorded once Step 1 is complete.)*
+
+---
+
+## Upcoming Steps *(Will Be Detailed One Step at a Time)*
+
+### Step 2: Provision Twilio Phone Number & Apply Promo Credits
+- Redeem $25 promo code / upgrade trial account so judges can call without trial restrictions.
+- Provision a Twilio phone number supporting **Voice + SMS + MMS**.
+
+### Step 3: Architecture & Conversation Flow Design
+- Finalize LLM, memory store, external integrations, LangGraph state diagram, guardrails, and live Adjuster Review Dashboard scope.
+
+### Step 4: Incremental Build & Local Phone Testing
+- Build step-by-step (starting with a minimal Conversation Relay echo/hello call before adding LangGraph, verification, mid-call MMS vision, DB writes, and SMS receipt).
+
+### Step 5: Deployment, Observability & Automated Evals
+- Deploy public HTTPS/WSS service, connect Twilio production webhooks, verify LangSmith traces and safety/guardrail evals.
+
+### Step 6: Polish, Open-Source Docs, Demo Video & Submission
+- Add open-source `LICENSE` (MIT) and complete `README.md`, record ≤ 3-minute demo video (live call in first 10–15 seconds), verify live judge phone number, and submit on Devpost before **Jan 25, 2027, 5:00 PM PT**.
