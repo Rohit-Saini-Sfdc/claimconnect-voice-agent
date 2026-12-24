@@ -15,7 +15,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 | Step 0 | Hackathon Research, Use Case Selection & Repo Creation | Done | 2026-12-21 – 2026-12-24 |
 | Step 1 | Enroll in Hackathon & Set Up Twilio Account | Done | 2026-12-24 |
 | Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Number Ready (Promo Pending Jan 5) | 2026-12-24 |
-| Step 3 | Detailed Architecture & Conversation Flow Design | Pending | — |
+| Step 3 | Requirements, Specs & Technical Design (FRD → Specs → Tech Design) | In Progress (FRD Ready for Review) | 2026-12-24 |
 | Step 4 | Incremental Build & Local End-to-End Call Testing | Pending | — |
 | Step 5 | Deployment, Observability & Evals | Pending | — |
 | Step 6 | Demo Video & Devpost Submission | Pending | — |
@@ -70,10 +70,17 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 
 ---
 
-## Upcoming Steps *(Will Be Detailed One Step at a Time)*
+## Step 3: Requirements, Specs & Technical Design
+**Status:** In Progress *(2026-12-24 — strictly no code until all 3 docs are reviewed & signed off)*
 
-### Step 3: Architecture & Conversation Flow Design
-- Finalize LLM, memory store, external integrations, LangGraph state diagram, guardrails, and live Adjuster Review Dashboard scope.
+- [x] **3.0 — 3-Round Requirements & Architecture Grill:** Locked in hybrid Twilio Verify + PIN fallback, unknown judge demo policy auto-provisioning, mid-call MMS + skip path, all 6 user journeys (`J1`–`J6`), all 5 deterministic guardrails (`GR-01`–`GR-05`), live Adjuster Review Dashboard with 1-click status updates, model-agnostic LLM factory (Google Gemini default + OpenAI/Claude swap), Postgres + `pgvector` + Mem0, LangSmith evals, and Railway hosting.
+- [x] **3.1 — Functional Requirements Document ([docs/01-FRD.md](./docs/01-FRD.md)):** Drafted and pushed for review.
+- [ ] **3.2 — Product & Behavioral Specifications (`docs/02-SPECS.md`):** State transitions, exact edge-case rules, data schemas, dashboard behaviors, and guardrail acceptance test matrix.
+- [ ] **3.3 — Technical Design Document (`docs/03-TECH-DESIGN.md`):** System architecture, Twilio Conversation Relay / Verify / MMS protocol flows, LangGraph graph topology, Postgres/`pgvector` + Mem0 schema, LangSmith eval design, security, and phased implementation plan.
+
+---
+
+## Upcoming Steps *(Will Be Detailed One Step at a Time)*
 
 ### Step 4: Incremental Build & Local Phone Testing
 - Build step-by-step (starting with a minimal Conversation Relay echo/hello call before adding LangGraph, verification, mid-call MMS vision, DB writes, and SMS receipt).
