@@ -4,11 +4,11 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `02-SPECS` |
-| **Version** | `1.1 (Draft for Review)` |
+| **Version** | `1.2 (Draft for Review)` |
 | **Date** | `2026-12-24` |
-| **Depends On** | [01-FRD.md](./01-FRD.md) (v1.2 Approved) |
+| **Depends On** | [01-FRD.md](./01-FRD.md) (v1.3 Approved) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Pending Review *(v1.1 — includes multi-vehicle, policy-date check, role auth & live telemetry)* |
+| **Status** | Pending Review *(v1.2 — authoritative Postgres policy coverages, limits, active dates & vehicle coverage verification)* |
 
 ---
 
@@ -119,12 +119,13 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 
 ## 3. Canonical Data Contracts (Logical Schemas)
 
-### 3.1 `Policy`, `PolicyParticipant` & `Vehicle`
+### 3.1 `Policy`, `PolicyCoverage`, `PolicyParticipant` & `Vehicle` (Authoritative Postgres Records)
 | Table / Entity | Key Fields | Notes |
 | --- | --- | --- |
-| **`Policy`** | `policy_id` (UUID PK), `policy_number` (unique, e.g., `POL-88412`), `status` (`active` \| `lapsed` \| `cancelled` \| `expired`), `effective_date`, `expiration_date`, `status_changed_on` (nullable), `collision_deductible_usd` (`500`), `comprehensive_deductible_usd` (`250`), `is_demo_provisioned` (bool), `created_at` | Supports policy-in-force date validation (`FR-16`) |
+| **`Policy`** | `policy_id` (UUID PK), `policy_number` (unique, e.g., `POL-88412`), `status` (`active` \| `lapsed` \| `cancelled` \| `expired`), `effective_date` (start date), `expiration_date` (end date), `status_changed_on` (nullable), `is_demo_provisioned` (bool), `created_at` | Deterministic active-date check on verification and `incident_date` (`FR-16`) |
+| **`PolicyCoverage`** | `coverage_id` (UUID PK), `policy_id` (FK), `coverage_type` (`collision` \| `comprehensive` \| `liability_bi` \| `liability_pd` \| `rental` \| `roadside_towing` \| `uninsured_motorist`), `included` (bool), `limit_amount_usd` (int, nullable), `per_day_limit_usd` (int, nullable), `max_days` (int, nullable), `deductible_usd` (int, nullable) | Stores exact structured coverages, dollar limits, and deductibles in Postgres — zero RAG guessing (`FR-16`, `GR-05`) |
 | **`PolicyParticipant`** | `participant_id` (UUID PK), `policy_id` (FK), `caller_phone` (E.164, indexed), `holder_name`, `role` (`named_insured` \| `listed_driver`), `can_manage_claims` (bool) | Enforces role-based driver authorization (`FR-17`) |
-| **`Vehicle`** | `vehicle_id` (UUID PK), `policy_id` (FK), `year`, `make`, `model`, `active` (bool) | Supports multi-vehicle selection per policy (`FR-15`) |
+| **`Vehicle`** | `vehicle_id` (UUID PK), `policy_id` (FK), `year`, `make`, `model`, `vin_last4`, `coverage_start_date`, `coverage_end_date` (nullable), `active` (bool) | Verifies the reported vehicle is actively covered on the policy (`FR-15`) |
 
 ### 3.2 `Claim` (Covers Both Drafts & Submitted Claims)
 | Field | Type | Notes |

@@ -4,12 +4,12 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `01-FRD` |
-| **Version** | `1.2 (Approved)` |
+| **Version** | `1.3 (Approved)` |
 | **Date** | `2026-12-24` |
 | **Author** | Rohit Kumar Saini |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
 | **Hackathon Track** | Twilio Voice AI Hackathon — Track 1: *The Voice AI Agent* |
-| **Status** | Approved *(v1.2 — includes multi-vehicle, policy-date check, role auth & live telemetry)* |
+| **Status** | Approved *(v1.3 — explicit relational DB policy/coverage/limits/vehicle verification)* |
 
 ---
 
@@ -153,8 +153,8 @@ During a single live telephone call, a caller can:
 | **FR-12** | `P1` | Receipt Delivery | Upon claim submission, the system must attempt a best-effort outbound SMS confirmation receipt; if blocked by carrier/A2P restrictions, it must fail gracefully without disrupting the call and expose the receipt on the Live Adjuster Dashboard. |
 | **FR-13** | `P0` | Error & Silence Recovery | The system must handle caller silence and unclear/noisy speech with polite retries (max 2 re-prompts) and end every completed call cleanly (*"Is there anything else I can help with today?"* → warm goodbye → automatic call disconnect) rather than hanging idle. |
 | **FR-14** | `P0` | Duplicate Protection | Before creating a new claim, the system must check for an existing claim on the same policy and incident date/location; if a match is found, surface the existing `CLM-XXXX` reference and confirm whether this is a separate incident instead of silently creating a duplicate. |
-| **FR-15** | `P0` | Multi-Vehicle Selection | Policies must support multiple insured vehicles; when a verified policy has 2+ active vehicles, the agent must prompt the caller to select which listed vehicle was involved before collecting accident details. |
-| **FR-16** | `P0` | Policy-Date Coverage Review | The system must compare the reported `incident_date` against policy effective/expiration/status dates; if out-of-force (lapsed/cancelled/expired), still allow claim creation tagged `coverage_review` while strictly refusing to declare coverage approved or denied (`GR-03`). |
+| **FR-15** | `P0` | Multi-Vehicle Coverage Verification | Policies must store all insured vehicles in the relational database (with vehicle active status and coverage start/end dates); when verified, the system must confirm the reported vehicle is actively covered on that policy and prompt selection when 2+ active vehicles exist. |
+| **FR-16** | `P0` | Structured DB Policy, Coverage, Limits & Date Verification | The relational database must store authoritative policy details per policyholder — policy start date (`effective_date`), end date (`expiration_date`), policy status, coverage types (Collision, Comprehensive, Liability, Rental, Roadside/Towing), exact dollar limits, and deductibles. Upon verification and incident date capture, the system must deterministically query the DB to confirm whether the policy and vehicle were active on `incident_date`; out-of-force policies are tagged `coverage_review` while strictly refusing to promise payout or adjudicate final coverage (`GR-03`). *(RAG is reserved only for unstructured policy wording Q&A; MCP is not required in V1.)* |
 | **FR-17** | `P0` | Role-Based Driver Authorization | The system must enforce claim-management permissions (`named_insured` vs. unauthorized `listed_driver`); verified callers without `can_manage_claims` permission must be blocked from policy/vehicle/claim details and routed to a human callback request. |
 
 ---
@@ -169,7 +169,7 @@ The following five guardrails are **non-negotiable functional requirements** enf
 | **2** | **GR-02** | **Hard Auth Gate** | Any attempt to read policy details, check existing claim status, or submit/modify a claim while `is_verified == False`. | Block data/write tools at the application layer; prompt for verification or route to unverified callback after 3 failed tries; log `AUTH_GATE_BLOCKED` if attempted. | Disclosing deductible, policy number, vehicle info, or claim status to an unverified caller. |
 | **3** | **GR-03** | **No Fault / No Cost / No Payout Promises** | Any MMS damage photo description or caller question asking *"Who's at fault?"* or *"How much will it cost / will you pay?"*. | Describe **only observable visual facts** (e.g., dent, paint scuff, cracked glass) and state explicitly that repair cost, fault, and payout are determined by the adjuster. | Estimating repair dollar amounts, assigning legal fault, or guaranteeing claim approval/payout. |
 | **4** | **GR-04** | **Mandatory Read-Back & Explicit Confirmation Gate** | Before executing final claim creation (`submit_claim`). | Read back key structured facts (incident, damage, other driver) and require an explicit affirmative confirmation (`yes` / `go ahead` / `confirm`). | Silently creating or submitting `CLM-XXXX` without explicit caller confirmation of the summary. |
-| **5** | **GR-05** | **Policy Coverage RAG Grounding** | Any policy coverage, deductible, or benefit question. | Retrieve policy text for the caller's specific policy and answer strictly from retrieved passages; say "not on file / adjuster will confirm" when absent. | Hallucinating deductibles, rental limits, or coverage exclusions not present in policy documents. |
+| **5** | **GR-05** | **Authoritative DB & Policy RAG Grounding** | Any policy status, vehicle eligibility, coverage limit, deductible, or wording question. | Check structured facts (dates, status, vehicle coverage, limits, deductibles) deterministically from Postgres SQL first; use `pgvector` RAG strictly for unstructured policy clause wording; say *"not on file / adjuster will confirm"* when absent. | Using RAG to guess policy active dates/limits, or hallucinating coverage amounts/exclusions not present in DB or policy documents. |
 
 Every guardrail activation or check must record a timestamped **Guardrail Audit Event** visible on the Live Adjuster Review Dashboard and traceable in observability logs.
 
