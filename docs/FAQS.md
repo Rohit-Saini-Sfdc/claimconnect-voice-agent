@@ -1,0 +1,75 @@
+# Frequently Asked Questions (FAQs)
+## ClaimConnect Voice Agent
+
+A living Q&A reference capturing key technical, architectural, Twilio, and hackathon questions discussed while designing **ClaimConnect Voice Agent**.
+
+- **Repository:** https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent
+- **Related Docs:** [01-FRD.md](./01-FRD.md) · [02-SPECS.md](./02-SPECS.md) · [03-TECH-DESIGN.md](./03-TECH-DESIGN.md) · [DECISIONS.md](./DECISIONS.md)
+
+---
+
+### 1. Telephony & Twilio Mechanics
+
+#### Q1: How does a real phone call actually run Python code via Twilio?
+Through a **2-step handshake** configured on your Twilio phone number:
+1. **HTTP Webhook (`POST /twiml`):** Caller dials `+1 507 690 6958` → Twilio sends an HTTP POST to our FastAPI server → FastAPI returns a tiny XML response (TwiML) telling Twilio to connect via `<ConversationRelay url="wss://.../ws" />`.
+2. **Persistent WebSocket (`WSS /ws`):** Twilio opens a live WebSocket held open for the entire call and streams clean JSON events (`setup`, `prompt`, `dtmf`, `interrupt`) to FastAPI while FastAPI streams text tokens back (`text`, `end`).
+- **Locally:** We expose `localhost:8000` with `ngrok http 8000` so Twilio can reach our laptop.
+- **In production:** Railway gives us a permanent public `https://` / `wss://` URL.
+
+#### Q2: What does Twilio handle vs. what lives in our Python code?
+- **Twilio handles:** Phone number/PSTN routing, Speech-to-Text (STT), Text-to-Speech (TTS), turn-taking, barge-in interruption detection, DTMF keypad detection, Verify OTP delivery, and inbound MMS hosting.
+- **Our Python/FastAPI + LangGraph code handles:** WebSocket session orchestration, caller verification logic, PostgreSQL policy/vehicle/claim CRUD, deterministic compliance guardrails (`GR-01`–`GR-05`), mid-call MMS vision analysis, `pgvector` policy RAG, Mem0 memory, LangSmith tracing/evals, and the Live Adjuster Review Dashboard.
+
+#### Q3: How does texting a photo via MMS mid-call connect to the live voice call?
+Our FastAPI process hosts both `WSS /ws` (voice) and `POST /mms` (Twilio Messaging webhook) and maintains an `ActiveCallRegistry` keyed by normalized caller phone number (`E.164`). When the caller texts a photo to the same hotline number (`+1 507 690 6958`), `/mms` matches `From` to the active call, immediately pushes a spoken filler (*"Got your photo — give me just a second to take a look"*) to prevent dead air, downloads the photo using Twilio credentials, runs observable-only vision analysis (`GR-03`), attaches it to the claim, updates the Live Dashboard, and lets Sarah describe what she sees aloud.
+
+#### Q4: Should we initiate US A2P 10DLC registration for outbound SMS?
+**No — skipped for V1** (see `DEC-07`). Twilio blocks A2P registration on Trial accounts, carrier/vetting fees cost ~$21.50 (almost the entire $25 hackathon credit), and approval takes days. A2P is **not** required for inbound Voice, inbound MMS photos, or Twilio Verify OTPs. Post-call outbound SMS receipts run **best-effort** (working on verified test phones for the demo video) and fall back gracefully to the Live Adjuster Dashboard receipt if blocked by carrier filters (Error `30034`).
+
+#### Q5: What happens if a caller merges a 3rd person onto the phone call (multi-party)?
+On a standard single-leg phone call, merging a 3rd person on a mobile phone sends Twilio **one mixed audio stream**, so the AI cannot reliably separate who is speaking or verify the new participant's identity. Proper multi-party support requires **Twilio Voice Conference** with separate participant legs and per-caller verification — explicitly deferred post-V1 (`DEC-12`).
+
+---
+
+### 2. Architecture, AI & Data Layer
+
+#### Q6: Do we need RAG and MCP to check whether a policy and vehicle are covered?
+- **For structured policy checks — NO RAG, use PostgreSQL SQL:** Policy status, start/end dates (`effective_date`, `expiration_date`), coverage types, exact dollar limits, deductibles, driver roles, and active covered vehicles live in relational Postgres tables (`policies`, `policy_coverages`, `policy_participants`, `vehicles`). SQL checks are instant, deterministic, and zero-hallucination (`FR-15`, `FR-16`).
+- **For unstructured policy wording — YES RAG (`pgvector`):** Reserved strictly for natural-language policy clause Q&A (e.g., rental reimbursement rules, exclusions) with strict grounding (`GR-05`).
+- **MCP:** **Not required in V1** (`DEC-04`). Direct Python tools behind our stage-gated registry are faster, simpler, and enforce hard security/stage gates cleanly.
+
+#### Q7: Why Google Gemini as default LLM/Vision instead of only OpenAI or Claude?
+Gemini offers very fast streaming time-to-first-token (critical for natural phone feel), built-in native vision for MMS photos, low cost for running 19-case evaluation suites, and official Twilio Conversation Relay starter support. Better yet, our `llm_factory.py` is **model-agnostic** (`DEC-02`) — switching to OpenAI (`gpt-4.1`) or Claude (`claude-sonnet`) is a single environment variable change, letting us benchmark providers directly in LangSmith.
+
+#### Q8: How do we guarantee Sarah won't sound scripted, force `YYYY-MM-DD`, loop on silence, or hang idle?
+All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered in `03-TECH-DESIGN.md`:
+1. **Non-scripted speech:** Prompt bans tool narration (*"let me note that"*) and treats tool directives as internal guidance, not scripts.
+2. **Natural dates:** Accepts *"April 12th, 1985"*, *"yesterday"*, etc., normalized silently without ever asking for `YYYY-MM-DD`.
+3. **Anti-loop silence timer:** Server-side `silence_guard.py` waits patiently and sends at most 2 short varied check-ins (never repeating the full question) before saving a draft and cleanly disconnecting.
+4. **No post-result idle hang:** Immediately after sharing a claim number or status, `WRAP_UP` asks *"Is there anything else I can help with today?"* and sends Twilio `{"type": "end"}` on *"No"* or after 8s of silence.
+
+---
+
+### 3. Infrastructure & Deployment
+
+#### Q9: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
+- **Railway vs. Streamlit Community Cloud:** Streamlit Community Cloud only hosts lightweight Python UI apps (no custom FastAPI WebSockets, no Postgres DB, sleeps when idle). **Railway** (`railway.com`) is a full backend + database cloud that auto-deploys FastAPI from GitHub with always-on HTTPS/WSS, one-click managed **PostgreSQL (`pgvector`)**, and persistent disk volumes (~$5/month Hobby tier).
+- **Why Railway over GCP / Cloud Run (`DEC-10`)?**
+  - **You CAN run ClaimConnect on Google Cloud Run** (Cloud Run supports WebSockets up to 60 minutes per call, and our FastAPI container is 100% portable).
+  - **Tradeoff:** GCP requires extra setup (IAM, Artifact Registry, Cloud SQL Auth Proxy / VPC, GCS bucket for photos) and **Cloud SQL** starts around ~$10–$25+/month unless you have GCP credits — whereas Railway ships FastAPI + Postgres + volume in 5 minutes from one dashboard for ~$5/month.
+  - **Other alternatives:** *Render* (free tier sleeps, dropping judge calls) and *Fly.io + Supabase/Neon* (splits app & DB across two platforms).
+  - **Revisit trigger:** Easy to switch to **Cloud Run + Cloud SQL/Neon + GCS** if you have GCP credits or want GCP specifically on your FDE portfolio.
+
+---
+
+### 4. Hackathon & Judge Testing
+
+#### Q10: How can a Devpost judge call the hotline cold without pre-registering?
+When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
+
+#### Q11: What Twilio Voice AI Hackathon rules must we remember?
+- **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
+- **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
+- **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.
+- **Post-Deadline Freeze:** Do **not** modify the repo, video, or linked materials after Jan 25, 2027, 5:00 PM PT (make a copy/fork to continue building afterward).

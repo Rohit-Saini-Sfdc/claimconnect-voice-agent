@@ -77,6 +77,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 - [x] **3.1 — Functional Requirements Document ([docs/01-FRD.md](./docs/01-FRD.md)):** Approved v1.3 (added structured Postgres storage & deterministic verification for policy coverages, dollar limits, active start/end dates, and covered vehicles; RAG reserved strictly for unstructured policy clause wording; no MCP required in V1).
 - [x] **3.2 — Product & Behavioral Specifications ([docs/02-SPECS.md](./docs/02-SPECS.md)):** Updated v1.2 and pushed for review (18-stage state machine, normalized `Policy` / `PolicyCoverage` / `PolicyParticipant` / `Vehicle` schemas, live dashboard + telemetry spec, and 19-case LangSmith guardrail eval matrix).
 - [x] **3.3 — Technical Design Document ([docs/03-TECH-DESIGN.md](./docs/03-TECH-DESIGN.md)):** Drafted and pushed for review (full Mermaid system & LangGraph architecture, Conversation Relay / Verify / MMS bridge protocols, anti-loop silence state machine, model-agnostic Gemini/OpenAI/Claude factory, Postgres+`pgvector` + Mem0 schema, SSE dashboard APIs, 19-case LangSmith eval blueprint, Railway deployment, and 5-milestone build plan).
+- [x] **3.4 — Decisions Log ([docs/DECISIONS.md](./docs/DECISIONS.md)) & FAQs ([docs/FAQS.md](./docs/FAQS.md)):** Created and pushed ADR-style decisions log (`DEC-01`–`DEC-12` with decision, owner, alternatives, rationale, and review status) and living project FAQ (`Q1`–`Q11`).
 
 ---
 
