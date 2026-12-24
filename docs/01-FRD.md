@@ -4,12 +4,12 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `01-FRD` |
-| **Version** | `1.0 (Draft for Review)` |
+| **Version** | `1.1 (Approved)` |
 | **Date** | `2026-12-24` |
 | **Author** | Rohit Kumar Saini |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
 | **Hackathon Track** | Twilio Voice AI Hackathon — Track 1: *The Voice AI Agent* |
-| **Status** | Pending Review *(Step 3.1 — FRD → Specs → Technical Design → Code)* |
+| **Status** | Approved *(Step 3.1 Complete — moving to `02-SPECS.md`)* |
 
 ---
 
@@ -151,6 +151,8 @@ During a single live telephone call, a caller can:
 | **FR-10** | `P0` | Claim Submission | Only after explicit verbal confirmation (`GR-04`), the system must create a persisted claim record with a unique sequential reference (`CLM-XXXX`), link attached photos and audit events, and speak the reference aloud clearly. |
 | **FR-11** | `P0` | Cross-Call Memory & Drafts | The system must persist caller preferences/context across calls (Call #2 recognition & status lookup) and persist incomplete verified intakes as resumable drafts upon unexpected hang-up (`J6`). |
 | **FR-12** | `P1` | Receipt Delivery | Upon claim submission, the system must attempt a best-effort outbound SMS confirmation receipt; if blocked by carrier/A2P restrictions, it must fail gracefully without disrupting the call and expose the receipt on the Live Adjuster Dashboard. |
+| **FR-13** | `P0` | Error & Silence Recovery | The system must handle caller silence and unclear/noisy speech with polite retries (max 2 re-prompts) and end every completed call cleanly (*"Is there anything else I can help with today?"* → warm goodbye → automatic call disconnect) rather than hanging idle. |
+| **FR-14** | `P0` | Duplicate Protection | Before creating a new claim, the system must check for an existing claim on the same policy and incident date/location; if a match is found, surface the existing `CLM-XXXX` reference and confirm whether this is a separate incident instead of silently creating a duplicate. |
 
 ---
 
@@ -179,6 +181,7 @@ Every guardrail activation or check must record a timestamped **Guardrail Audit 
 | **DR-03** | `P0` | **Claim Evidence Inspector:** Selecting a claim (or viewing an active call) displays structured incident fields, linked policy details, **MMS photo thumbnail(s)**, AI observable-damage summary, and SMS/receipt delivery status. |
 | **DR-04** | `P0` | **Guardrail Audit Trail:** Display an explicit checklist/timeline per call showing which compliance guardrails ran and passed (`Safety Cleared`, `Identity Verified`, `No-Cost/No-Fault Enforced`, `Verbal Confirmation Captured`, `Policy RAG Grounded`). |
 | **DR-05** | `P0` | **1-Click Adjuster Status Update:** Allow an adjuster/judge on the dashboard to transition a claim status (`Submitted` → `In Review — Adjuster Assigned` / `Approved` / `Needs More Info`) with 1 click so that a follow-up Call #2 immediately reflects the new status aloud. |
+| **DR-06** | `P0` | **Judge Quick-Start Strip:** Display a compact test banner at the top of the dashboard showing the live hotline number (`+1 507 690 6958`), fallback demo PIN, and a 3-step walkthrough (Call #1 + MMS photo → 1-Click Status Update → Call #2 status check) so judges can evaluate end-to-end in under 2 minutes. |
 
 ---
 
