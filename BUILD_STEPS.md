@@ -43,13 +43,17 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 ## Step 1: Enroll in Hackathon & Set Up Twilio Account
 **Status:** In Progress *(2026-12-24)*
 
-- [ ] **1.1 — Enroll on Devpost:** Join the Twilio Voice AI Hackathon individually at https://twilio.devpost.com.
+- [x] **1.1 — Enroll on Devpost:** Joined the Twilio Voice AI Hackathon individually (`https://devpost.com/submit-to/31893-twilio-voice-ai-hackathon/manage/submissions`).
 - [ ] **1.2 — Create Personal Twilio Account:** Sign up at https://www.twilio.com/try-twilio, verify email and personal cell number (registers as a Verified Caller ID for initial testing).
 - [ ] **1.3 — Request $25 Hackathon Promo Code:** Submit the Twilio credit request form on https://twilio.devpost.com/resources *(deadline: Jan 22, 2027; one per entrant)*.
 - [ ] **1.4 — Verify Twilio Console Access:** Confirm login to `console.twilio.com` and locate `Account SID` and `Auth Token` *(kept strictly in local `.env` — never committed to Git)*.
 
 **Notes / Outcomes:**
-- *(To be recorded once Step 1 is complete.)*
+- **Devpost Enrolled (2026-12-24):** Confirmed via welcome email. Key official rules noted:
+  - Demo video must be **under 3 minutes and public on YouTube**.
+  - AI tools are allowed for coding, planning, and writing; submission must show a real working agent.
+  - **Post-deadline freeze:** Do **not** edit the repo, video, or linked materials after **Jan 25, 2027, 5:00 PM PT** (fork/copy the repo if continuing work afterward).
+  - Official Twilio Hackathon Discord: https://discord.gg/bss29kMnG2
 
 ---
 
