@@ -4,12 +4,12 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `01-FRD` |
-| **Version** | `1.3 (Approved)` |
+| **Version** | `1.4 (Approved)` |
 | **Date** | `2026-12-24` |
 | **Author** | Rohit Kumar Saini |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
 | **Hackathon Track** | Twilio Voice AI Hackathon — Track 1: *The Voice AI Agent* |
-| **Status** | Approved *(v1.3 — explicit relational DB policy/coverage/limits/vehicle verification)* |
+| **Status** | Approved *(v1.4 — explicitly mandates non-scripted voice, natural-language dates/DOB, and post-result auto-disconnect)* |
 
 ---
 
@@ -151,7 +151,7 @@ During a single live telephone call, a caller can:
 | **FR-10** | `P0` | Claim Submission | Only after explicit verbal confirmation (`GR-04`), the system must create a persisted claim record with a unique sequential reference (`CLM-XXXX`), link attached photos and audit events, and speak the reference aloud clearly. |
 | **FR-11** | `P0` | Cross-Call Memory & Drafts | The system must persist caller preferences/context across calls (Call #2 recognition & status lookup) and persist incomplete verified intakes as resumable drafts upon unexpected hang-up (`J6`). |
 | **FR-12** | `P1` | Receipt Delivery | Upon claim submission, the system must attempt a best-effort outbound SMS confirmation receipt; if blocked by carrier/A2P restrictions, it must fail gracefully without disrupting the call and expose the receipt on the Live Adjuster Dashboard. |
-| **FR-13** | `P0` | Error & Silence Recovery | The system must handle caller silence and unclear/noisy speech with polite retries (max 2 re-prompts) and end every completed call cleanly (*"Is there anything else I can help with today?"* → warm goodbye → automatic call disconnect) rather than hanging idle. |
+| **FR-13** | `P0` | Error, Silence & Post-Result Auto-Disconnect | The system must handle caller silence and unclear/noisy speech with polite retries (max 2 re-prompts) and **never hang idle after returning a claim creation or claim status result**: Sarah must immediately ask *"Is there anything else I can help you with today?"*, and upon *"No"* (or brief post-wrap-up silence) say a warm goodbye and programmatically disconnect the call. |
 | **FR-14** | `P0` | Duplicate Protection | Before creating a new claim, the system must check for an existing claim on the same policy and incident date/location; if a match is found, surface the existing `CLM-XXXX` reference and confirm whether this is a separate incident instead of silently creating a duplicate. |
 | **FR-15** | `P0` | Multi-Vehicle Coverage Verification | Policies must store all insured vehicles in the relational database (with vehicle active status and coverage start/end dates); when verified, the system must confirm the reported vehicle is actively covered on that policy and prompt selection when 2+ active vehicles exist. |
 | **FR-16** | `P0` | Structured DB Policy, Coverage, Limits & Date Verification | The relational database must store authoritative policy details per policyholder — policy start date (`effective_date`), end date (`expiration_date`), policy status, coverage types (Collision, Comprehensive, Liability, Rental, Roadside/Towing), exact dollar limits, and deductibles. Upon verification and incident date capture, the system must deterministically query the DB to confirm whether the policy and vehicle were active on `incident_date`; out-of-force policies are tagged `coverage_review` while strictly refusing to promise payout or adjudicate final coverage (`GR-03`). *(RAG is reserved only for unstructured policy wording Q&A; MCP is not required in V1.)* |
@@ -194,7 +194,7 @@ Every guardrail activation or check must record a timestamped **Guardrail Audit 
 | ID | Category | Target / Requirement |
 | --- | --- | --- |
 | **NFR-01** | **Voice Latency** | Target time-to-first-spoken-token (TTFT) ≤ 1.5s for standard conversational turns; spoken filler acknowledgment within ≤ 1.0s when awaiting slower operations (MMS vision or DB/RAG lookup). |
-| **NFR-02** | **Natural Voice Design** | Concise spoken turns (typically 1–3 short sentences per turn); plain spoken formatting (no markdown bullets, raw URLs, or awkward punctuation read aloud; claim IDs formatted for clear pronunciation). |
+| **NFR-02** | **Natural, Non-Scripted Voice Design** | Warm, human, non-scripted delivery: concise spoken turns (1–3 short sentences), **zero narration of internal workflow/tool steps** (never *"let me note that and move to the next detail"*), **natural-language dates & DOB** accepted freely (never asking callers for `YYYY-MM-DD` format), and plain spoken formatting (no markdown/URLs; claim IDs read digit-by-digit). |
 | **NFR-03** | **Model Portability** | LLM and vision integration must be provider-agnostic (Google Gemini default, with OpenAI/Claude swappable via configuration without changing workflow logic). |
 | **NFR-04** | **Reliability & Graceful Degradation** | Non-critical subsystem failures (e.g., outbound SMS blocked by A2P, Mem0 temporary timeout) must never crash a live phone call; fallback paths must keep the voice experience intact. |
 | **NFR-05** | **Availability (Judge Window)** | Deployed 24/7 on a public HTTPS/WSS endpoint (Railway) with persistent managed database storage and no cold-start sleep timeouts that drop inbound judge calls. |

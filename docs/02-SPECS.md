@@ -4,11 +4,11 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `02-SPECS` |
-| **Version** | `1.2 (Draft for Review)` |
+| **Version** | `1.3 (Draft for Review)` |
 | **Date** | `2026-12-24` |
-| **Depends On** | [01-FRD.md](./01-FRD.md) (v1.3 Approved) |
+| **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4 Approved) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Pending Review *(v1.2 — authoritative Postgres policy coverages, limits, active dates & vehicle coverage verification)* |
+| **Status** | Pending Review *(v1.3 — explicit post-result conclude & auto-disconnect timeout)* |
 
 ---
 
@@ -45,7 +45,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 | `CONFIRMATION_READBACK` | Summary digest generated (`GR-04`) | Read concise structured summary aloud; ask *"Do you confirm I should submit this claim for adjuster review?"*; wait for explicit answer | `CLAIM_SUBMIT` (`explicit_yes`), `INCIDENT_INTAKE` (correction invalidates digest), `WRAP_UP` (caller cancels) |
 | `CLAIM_SUBMIT` | `explicit_yes` + valid summary digest | Create permanent `CLM-XXXX`, link photos & audit events, push live Dashboard event, attempt best-effort SMS receipt, queue async Mem0 save | `WRAP_UP` |
 | `POLICY_QA` | Verified caller asks coverage/deductible question at any stage (`J5`) | Retrieve policy clauses via `pgvector` RAG (`GR-05`), answer strictly from retrieved context, then **automatically return** to previous active stage | Previous active stage |
-| `WRAP_UP` | Claim submitted, status answered, escalated, or caller done (`FR-13`) | Ask *"Is there anything else I can help you with today?"*; if no, say warm goodbye and send Twilio `end` event cleanly | Call disconnected |
+| `WRAP_UP` | Immediately after `CLAIM_SUBMIT`, `CLAIM_STATUS_LOOKUP`, escalation, or caller done (`FR-13`) | Proactively ask *"Is there anything else I can help you with today?"* in the same closing flow (never go idle); on *"No"* (or 8s post-wrap-up silence), say a warm goodbye and send Twilio `{"type": "end"}` to disconnect cleanly | Call disconnected |
 
 ---
 
