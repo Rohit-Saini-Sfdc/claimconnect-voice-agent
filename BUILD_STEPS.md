@@ -13,8 +13,8 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 | Step | Milestone | Status | Date |
 | --- | --- | --- | --- |
 | Step 0 | Hackathon Research, Use Case Selection & Repo Creation | Done | 2026-12-21 – 2026-12-24 |
-| Step 1 | Enroll in Hackathon & Set Up Twilio Account | Almost Done (1.1–1.3 done) | 2026-12-24 |
-| Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Pending | — |
+| Step 1 | Enroll in Hackathon & Set Up Twilio Account | Done | 2026-12-24 |
+| Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Number Ready (Promo Pending Jan 5) | 2026-12-24 |
 | Step 3 | Detailed Architecture & Conversation Flow Design | Pending | — |
 | Step 4 | Incremental Build & Local End-to-End Call Testing | Pending | — |
 | Step 5 | Deployment, Observability & Evals | Pending | — |
@@ -41,12 +41,12 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 ---
 
 ## Step 1: Enroll in Hackathon & Set Up Twilio Account
-**Status:** Almost Done *(2026-12-24)*
+**Status:** Done *(2026-12-24)*
 
 - [x] **1.1 — Enroll on Devpost:** Joined the Twilio Voice AI Hackathon individually (`https://devpost.com/submit-to/31893-twilio-voice-ai-hackathon/manage/submissions`).
 - [x] **1.2 — Personal Twilio Account:** Confirmed existing Twilio account is active (`Trial balance: $10.82`, `36 days remaining` — plenty for local dev & testing until promo credits arrive).
 - [x] **1.3 — Request $25 Hackathon Promo Code:** Submitted the Twilio credit request Google Form for **Track 1 (The Voice AI Agent)** on Dec 24, 2026. *(Note: Form indicated promo code distribution is paused until **Jan 5, 2027**.)*
-- [ ] **1.4 — Verify Twilio Console Access & Existing Phone Number:** Confirm access to `Account SID` / `Auth Token` (kept local only) and check whether a Twilio phone number is already provisioned on the account.
+- [x] **1.4 — Verify Twilio Console Access:** Confirmed access to `console.twilio.com` (`Account SID` & `Auth Token` kept strictly local — never committed to Git).
 
 **Notes / Outcomes:**
 - **Devpost Enrolled (2026-12-24):** Confirmed via welcome email. Key official rules noted:
@@ -60,11 +60,17 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 
 ---
 
-## Upcoming Steps *(Will Be Detailed One Step at a Time)*
+## Step 2: Provision Twilio Phone Number & Billing/Promo
+**Status:** Phone Number Ready — Promo Redemption Pending Jan 5 *(2026-12-24)*
 
-### Step 2: Provision Twilio Phone Number & Apply Promo Credits
-- Redeem $25 promo code / upgrade trial account so judges can call without trial restrictions.
-- Provision a Twilio phone number supporting **Voice + SMS + MMS**.
+- [x] **2.1 — Add US Verified Caller ID:** Verified personal US cell phone number in Twilio Console for trial testing.
+- [x] **2.2 — Provision US Twilio Phone Number:** Purchased a US (`+1`) local Twilio phone number with **Voice + SMS + MMS** capabilities using trial credit.
+- [x] **2.3 — Evaluate A2P 10DLC Registration:** Intentionally **skipped** A2P 10DLC for now (not allowed on trial accounts and incurs ~$21.50 in carrier fees; not required for inbound Voice, inbound MMS photos, or Twilio Verify OTP).
+- [ ] **2.4 — Redeem $25 Promo Code & Upgrade Account (After Jan 5, 2027):** Apply hackathon credit once distributed so judges can dial in without trial-account restrictions.
+
+---
+
+## Upcoming Steps *(Will Be Detailed One Step at a Time)*
 
 ### Step 3: Architecture & Conversation Flow Design
 - Finalize LLM, memory store, external integrations, LangGraph state diagram, guardrails, and live Adjuster Review Dashboard scope.
