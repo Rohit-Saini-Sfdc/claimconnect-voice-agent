@@ -97,14 +97,22 @@ All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered
   - **Other alternatives:** *AWS ECS/App Runner* (heavier IAM/VPC/RDS setup for a hackathon), *Render* (free tier sleeps, dropping judge calls), and *Fly.io + Supabase/Neon* (splits app & DB across two platforms).
   - **Locked Decision:** Keep **Railway** for V1 (`DEC-10`); easy to move our FastAPI container to **GCP Cloud Run + Cloud SQL/Neon + GCS** later if needed.
 
+#### Q14: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
+It is a **SQLAlchemy async connection URL** split into three parts:
+- **`sqlite`** — Uses SQLite, a lightweight single-file local database (so you don't need to install or run a Postgres server on your Mac during development and offline tests).
+- **`+aiosqlite`** — The async Python driver so database reads/writes never block FastAPI's real-time voice WebSocket loop.
+- **`///./data/claimconnect.db`** — The local file path (`///` means a local file; `./data/claimconnect.db` is relative to your repository root).
+
+**Can you name it anything?** Yes — set `DATABASE_URL` in your local `.env` to any folder and `.db` filename you prefer (e.g., `sqlite+aiosqlite:///./data/my_claims.db`). `app/db/database.py` creates the directory and file automatically, and `.gitignore` ignores `data/` and `*.db` so local test data is never committed. In production on **Railway**, swap `DATABASE_URL` to Railway's managed **PostgreSQL** URL (`postgresql+psycopg://...`) with zero code changes.
+
 ---
 
 ### 4. Hackathon & Judge Testing
 
-#### Q14: How can a Devpost judge call the hotline cold without pre-registering?
+#### Q15: How can a Devpost judge call the hotline cold without pre-registering?
 When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
-#### Q15: What Twilio Voice AI Hackathon rules must we remember?
+#### Q16: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.
