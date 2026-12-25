@@ -1,31 +1,44 @@
-"""Milestone 2 — ClaimConnect Voice Agent: LangGraph + Guardrails + DB + Live Streaming Sarah."""
+"""Milestone 3 — ClaimConnect Voice Agent: LangGraph + MMS Vision + Live Adjuster Dashboard + Mem0."""
 
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from html import escape
 import json
 import logging
+from pathlib import Path
 import re
 import time
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
+from sqlalchemy import func, select
 
 from app.agent.graph import ClaimWorkflowOrchestrator
 from app.agent.llm_factory import ToolSpec, TurnEvent, VoiceLLMClient, build_voice_llm
 from app.agent.prompts import END_CALL_MARKER, WELCOME_GREETING
 from app.agent.state import ClaimAgentState, ClaimStage, initial_call_state
+from app.agent.vision_service import VisionAnalyzer, build_vision_service
+from app.api.dashboard_routes import build_dashboard_router
 from app.config import Settings, load_settings
 from app.db.database import Database
+from app.db.models import Claim, PhotoEvidence
 from app.db.seed import mask_phone, normalize_phone, seed_baseline_data
+from app.services.memory_service import MemoryService
+from app.services.telemetry_service import CallMetricsTracker, DashboardEventBus
+from app.telephony.call_registry import ActiveCallRegistry, LiveCallSession
+from app.telephony.mms_routes import build_mms_router
 from app.telephony.silence_guard import SilenceGuard
+from app.telephony.twilio_clients import send_claim_receipt_sms, validate_twilio_request
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
 )
 logger = logging.getLogger("claimconnect.voice")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 class _LegacyReplyAdapter:
@@ -64,7 +77,6 @@ async def _ensure_db(settings: Settings) -> Database:
         return override
     cached: Database | None = getattr(app.state, "db", None)
     if cached is not None and cached.url != settings.database_url:
-        # Handle test settings_override switching DATABASE_URL cleanly
         cached = None
     if cached is None:
         cached = Database(settings.database_url)
@@ -88,12 +100,52 @@ def _get_llm(settings: Settings) -> VoiceLLMClient:
     return cached
 
 
+def _get_vision(settings: Settings) -> VisionAnalyzer:
+    override = getattr(app.state, "vision_override", None)
+    if override is not None:
+        return override
+    cached = getattr(app.state, "vision_client", None)
+    if cached is None:
+        cached = build_vision_service(settings)
+        app.state.vision_client = cached
+    return cached
+
+
+def _get_memory(settings: Settings) -> MemoryService:
+    override = getattr(app.state, "memory_override", None)
+    if override is not None:
+        return override
+    cached = getattr(app.state, "memory_service", None)
+    if cached is None:
+        cached = MemoryService(settings)
+        app.state.memory_service = cached
+    return cached
+
+
+def _get_call_registry() -> ActiveCallRegistry:
+    reg = getattr(app.state, "call_registry", None)
+    if reg is None:
+        reg = ActiveCallRegistry()
+        app.state.call_registry = reg
+    return reg
+
+
+def _get_event_bus() -> DashboardEventBus:
+    bus = getattr(app.state, "event_bus", None)
+    if bus is None:
+        bus = DashboardEventBus()
+        app.state.event_bus = bus
+    return bus
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings = _get_settings()
     db = await _ensure_db(settings)
+    _get_call_registry()
+    _get_event_bus()
     logger.info(
-        "Database initialized (%s) and baseline policy data seeded",
+        "Database initialized (%s), baseline seeded, and Live Adjuster Dashboard mounted",
         "postgres" if db.is_postgres else "sqlite",
     )
     yield
@@ -105,8 +157,29 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="ClaimConnect Voice Agent",
-    version="0.3.0-milestone2",
+    version="0.4.0-milestone3",
     lifespan=lifespan,
+)
+
+# Mount Milestone 3 routers: /mms webhook + Live Adjuster Dashboard (/, /api/*)
+app.include_router(
+    build_mms_router(
+        get_settings=_get_settings,
+        ensure_db=_ensure_db,
+        get_call_registry=_get_call_registry,
+        get_event_bus=_get_event_bus,
+        get_vision=_get_vision,
+    )
+)
+app.include_router(
+    build_dashboard_router(
+        get_settings=_get_settings,
+        ensure_db=_ensure_db,
+        get_call_registry=_get_call_registry,
+        get_event_bus=_get_event_bus,
+        get_vision=_get_vision,
+        static_dir=STATIC_DIR,
+    )
 )
 
 
@@ -210,15 +283,65 @@ def _strip_end_marker(text: str) -> tuple[str, bool]:
     return text, False
 
 
+async def _dispatch_best_effort_sms_receipt(
+    *,
+    db: Database,
+    settings: Settings,
+    event_bus: DashboardEventBus,
+    claim_id: str,
+    claim_number: str,
+    claim_status: str,
+    to_phone: str,
+) -> None:
+    """Send non-blocking post-submit SMS receipt and update Claim.sms_receipt_status (FR-12)."""
+    try:
+        async with db.session() as sess:
+            photo_count = int(
+                (
+                    await sess.execute(
+                        select(func.count(PhotoEvidence.photo_id)).where(
+                            PhotoEvidence.claim_id == claim_id
+                        )
+                    )
+                ).scalar_one()
+                or 0
+            )
+        sms_res = await send_claim_receipt_sms(
+            settings,
+            to_phone=to_phone,
+            claim_number=claim_number,
+            claim_status=claim_status,
+            photo_count=photo_count,
+        )
+        async with db.session() as sess:
+            claim_row = (
+                await sess.execute(select(Claim).where(Claim.claim_id == claim_id))
+            ).scalar_one_or_none()
+            if claim_row is not None:
+                claim_row.sms_receipt_status = sms_res.status
+                await sess.flush()
+        event_bus.publish(
+            "claim_updated",
+            {
+                "claim_id": claim_id,
+                "claim_number": claim_number,
+                "sms_receipt_status": sms_res.status,
+            },
+        )
+    except Exception as exc:
+        logger.warning("Best-effort SMS receipt task failed safely: %s", exc)
+
+
 @app.get("/health")
 async def health():
     settings = _get_settings()
     db = await _ensure_db(settings)
     return {
         "status": "ok",
-        "step": "milestone-2-langgraph-guardrails",
+        "step": "milestone-3-mms-dashboard-mem0",
         "provider": settings.llm_provider,
         "model": settings.voice_model,
+        "vision_model": settings.vision_model,
         "database": "postgres" if db.is_postgres else "sqlite",
     }
 
@@ -227,6 +350,18 @@ async def health():
 @app.get("/twiml")
 async def twiml(request: Request):
     settings = _get_settings()
+    if settings.twilio_validate_signature and request.method == "POST":
+        form = await request.form()
+        params = {k: str(v) for k, v in form.items()}
+        sig = request.headers.get("X-Twilio-Signature", "")
+        if not validate_twilio_request(
+            auth_token=settings.twilio_auth_token,
+            url=str(request.url),
+            params=params,
+            signature=sig,
+        ):
+            raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+
     ws_url = _public_ws_url(request, settings)
     attrs = [
         f'url="{escape(ws_url)}"',
@@ -258,12 +393,19 @@ async def conversation_relay_ws(ws: WebSocket):
     settings = _get_settings()
     db = await _ensure_db(settings)
     llm = _get_llm(settings)
+    memory = _get_memory(settings)
+    call_registry = _get_call_registry()
+    event_bus = _get_event_bus()
     orchestrator = ClaimWorkflowOrchestrator(db=db, settings=settings, llm=llm)
 
     call_sid = "unknown"
     caller_phone = ""
     call_state: ClaimAgentState = initial_call_state(call_sid, caller_phone)
     call_state["history"] = [{"role": "assistant", "content": WELCOME_GREETING}]
+    live_session: LiveCallSession | None = None
+    metrics: CallMetricsTracker | None = None
+    sms_dispatched_for_claim: str | None = None
+    background_tasks: set[asyncio.Task] = set()
 
     active_task: asyncio.Task | None = None
     debounce_task: asyncio.Task | None = None
@@ -271,6 +413,11 @@ async def conversation_relay_ws(ws: WebSocket):
     pending_prompts: list[str] = []
     dtmf_buffer: list[str] = []
     send_lock = asyncio.Lock()
+
+    def _spawn_bg(coro) -> None:
+        t = asyncio.create_task(coro)
+        background_tasks.add(t)
+        t.add_done_callback(background_tasks.discard)
 
     async def send_json_safe(payload: dict) -> None:
         async with send_lock:
@@ -288,6 +435,15 @@ async def conversation_relay_ws(ws: WebSocket):
             *list(call_state.get("history") or []),
             {"role": "assistant", "content": text},
         ]
+        if live_session is not None:
+            live_session.transcript.append(
+                {
+                    "speaker": "sarah",
+                    "text": text,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            event_bus.publish("transcript", live_session.to_dashboard_dict())
 
     silence_guard = SilenceGuard(
         send_text=send_whole_text,
@@ -318,12 +474,23 @@ async def conversation_relay_ws(ws: WebSocket):
         active_task = None
 
     async def run_workflow_turn(user_text: str) -> None:
-        nonlocal call_state
+        nonlocal call_state, sms_dispatched_for_claim
         t0 = time.perf_counter()
         marker_len = len(END_CALL_MARKER)
         stream_buf = ""
         streamed_parts: list[str] = []
         first_token_ms: float | None = None
+        prior_tool_len = len(call_state.get("last_tool_results") or [])
+
+        if live_session is not None:
+            live_session.transcript.append(
+                {
+                    "speaker": "caller",
+                    "text": user_text,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            event_bus.publish("transcript", live_session.to_dashboard_dict())
 
         async def on_token(chunk: str) -> None:
             nonlocal stream_buf, first_token_ms
@@ -342,9 +509,62 @@ async def conversation_relay_ws(ws: WebSocket):
                 call_state, user_text, on_token=on_token
             )
             call_state = updated_state
+            if live_session is not None:
+                live_session.state = call_state
 
             full_reply = (call_state.get("reply_text") or "").strip()
             should_end = bool(call_state.get("end_call", False))
+
+            total_ms = (time.perf_counter() - t0) * 1000
+            n_turn_tools = len(call_state.get("turn_tools_executed") or [])
+            all_results = call_state.get("last_tool_results") or []
+            new_tool_results = all_results[-n_turn_tools:] if n_turn_tools else []
+
+            if metrics is not None:
+                input_chars = sum(len(m.get("content", "")) for m in (call_state.get("history") or []))
+                metrics.record_turn(
+                    ttft_ms=first_token_ms or total_ms,
+                    input_chars=input_chars,
+                    output_text=full_reply,
+                    tool_results=new_tool_results,
+                )
+                await metrics.persist(db, ended=False)
+                event_bus.publish("telemetry_updated", metrics.to_dict(ended=False))
+
+            if live_session is not None:
+                live_session.transcript.append(
+                    {
+                        "speaker": "sarah",
+                        "text": full_reply,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                event_bus.publish("stage_changed", live_session.to_dashboard_dict())
+
+            # If a brand-new claim was submitted on this turn, broadcast + fire best-effort SMS receipt (FR-12)
+            sub_id = call_state.get("submitted_claim_id")
+            sub_num = call_state.get("submitted_claim_number")
+            if sub_id and sub_num and sub_id != sms_dispatched_for_claim:
+                sms_dispatched_for_claim = sub_id
+                event_bus.publish(
+                    "claim_created",
+                    {
+                        "claim_id": sub_id,
+                        "claim_number": sub_num,
+                        "status": call_state.get("submitted_claim_status"),
+                    },
+                )
+                _spawn_bg(
+                    _dispatch_best_effort_sms_receipt(
+                        db=db,
+                        settings=settings,
+                        event_bus=event_bus,
+                        claim_id=sub_id,
+                        claim_number=sub_num,
+                        claim_status=str(call_state.get("submitted_claim_status") or "submitted"),
+                        to_phone=caller_phone,
+                    )
+                )
 
             if streamed_parts or stream_buf:
                 tail, _ = _strip_end_marker(stream_buf)
@@ -352,7 +572,6 @@ async def conversation_relay_ws(ws: WebSocket):
             else:
                 await send_whole_text(full_reply)
 
-            total_ms = (time.perf_counter() - t0) * 1000
             logger.info(
                 "Sarah replied | callSid=%s | stage=%s | verified=%s | tools=%s | ttft=%.0fms | total=%.0fms | end=%s | text=%r",
                 call_sid,
@@ -447,10 +666,40 @@ async def conversation_relay_ws(ws: WebSocket):
                 caller_phone = normalize_phone(event.get("from", "") or event.get("caller", ""))
                 call_state = initial_call_state(call_sid, caller_phone)
                 call_state["history"] = [{"role": "assistant", "content": WELCOME_GREETING}]
+
+                # Non-blocking cross-call memory lookup (hard 1.5s timeout, NFR-04)
+                mem_hints = await memory.search_caller_memory(caller_phone, timeout_sec=1.5)
+                call_state["memory_context"] = mem_hints
+
+                live_session = LiveCallSession(
+                    call_sid=call_sid,
+                    caller_phone=caller_phone,
+                    state=call_state,
+                    send_text=send_whole_text,
+                    cancel_silence=silence_guard.cancel,
+                    arm_silence=lambda w, s: silence_guard.arm(wrapup=w, spoken_text=s),
+                    transcript=[
+                        {
+                            "speaker": "sarah",
+                            "text": WELCOME_GREETING,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        }
+                    ],
+                )
+                call_registry.register(live_session)
+                metrics = CallMetricsTracker(
+                    call_sid=call_sid,
+                    caller_phone=caller_phone,
+                    provider=llm.provider,
+                    model=llm.model,
+                )
+                event_bus.publish("call_started", live_session.to_dashboard_dict())
+
                 logger.info(
-                    "Call setup | callSid=%s | from=%s | provider=%s | model=%s",
+                    "Call setup | callSid=%s | from=%s | memories=%d | provider=%s | model=%s",
                     call_sid,
                     mask_phone(caller_phone),
+                    len(mem_hints),
                     llm.provider,
                     llm.model,
                 )
@@ -486,6 +735,9 @@ async def conversation_relay_ws(ws: WebSocket):
                 logger.info("Caller interrupted | callSid=%s | heard=%r", call_sid, heard)
                 silence_guard.cancel()
                 cancel_active_turn()
+                if metrics is not None:
+                    metrics.record_interruption()
+                    event_bus.publish("telemetry_updated", metrics.to_dict(ended=False))
                 if heard:
                     hist = list(call_state.get("history") or [])
                     if hist and hist[-1]["role"] == "assistant":
@@ -525,6 +777,8 @@ async def conversation_relay_ws(ws: WebSocket):
         cancel_debounce()
         cancel_dtmf_timer()
         cancel_active_turn()
+        if call_sid != "unknown":
+            call_registry.unregister(call_sid)
         try:
             draft_id = await orchestrator.persist_dropped_draft_if_needed(call_state)
             if draft_id:
@@ -533,5 +787,22 @@ async def conversation_relay_ws(ws: WebSocket):
                     call_sid,
                     draft_id,
                 )
+                event_bus.publish("claim_updated", {"claim_id": draft_id, "status": "draft"})
         except Exception as exc:
             logger.warning("Failed to persist dropped draft: %s", exc)
+        if metrics is not None:
+            try:
+                await metrics.persist(db, ended=True)
+                event_bus.publish("call_ended", metrics.to_dict(ended=True))
+            except Exception as exc:
+                logger.warning("Failed to persist final call telemetry: %s", exc)
+        if call_state.get("is_verified") and caller_phone:
+            _spawn_bg(
+                memory.save_call_memory(
+                    caller_phone=caller_phone,
+                    holder_name=call_state.get("holder_name"),
+                    claim_number=call_state.get("submitted_claim_number"),
+                    vehicle_name=call_state.get("selected_vehicle_name"),
+                    verification_method=call_state.get("verification_method"),
+                )
+            )

@@ -1,0 +1,424 @@
+"""Milestone 3 tests: Mid-call MMS photo bridge, GR-03 Vision, Adjuster Dashboard + 1-click status, Mem0, SMS fallback, and Telemetry."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import select
+
+from app.agent.llm_factory import ToolSpec, TurnEvent
+from app.agent.state import ClaimStage, initial_call_state
+from app.agent.vision_service import ObservableDamageAssessment
+from app.config import Settings
+from app.db.database import Database
+from app.db.models import Claim, GuardrailAuditEvent, PhotoEvidence
+from app.db.seed import seed_baseline_data
+from app.main import app
+from app.services.memory_service import MemoryService
+from app.services.telemetry_service import DashboardEventBus
+from app.telephony.call_registry import ActiveCallRegistry, LiveCallSession
+from app.telephony.mms_routes import ANTI_DEAD_AIR_FILLER, process_inbound_photo
+from app.telephony.twilio_clients import send_claim_receipt_sms
+
+# Tiny valid 1x1 PNG bytes for offline upload/MMS tests
+TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+    b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+class FakeVisionAnalyzer:
+    model = "fake-gemini-4-hydrogen"
+
+    async def analyze_damage(
+        self, image_bytes: bytes, mime_type: str
+    ) -> ObservableDamageAssessment:
+        return ObservableDamageAssessment(
+            is_vehicle_photo=True,
+            damaged_areas=["rear bumper"],
+            observable_damage=["dent on driver-side rear bumper", "paint scuffs"],
+            severity_band="minor_cosmetic",
+            image_quality_note="clear daylight photo",
+        )
+
+
+class ScriptedLLM:
+    def __init__(self, script: list[list[TurnEvent]]) -> None:
+        self.provider = "fake"
+        self.model = "fake-flash"
+        self._script = list(script)
+
+    async def stream_turn(
+        self,
+        messages: list[dict[str, str]],
+        system_prompt: str,
+        tools: list[ToolSpec] | None = None,
+    ) -> AsyncIterator[TurnEvent]:
+        events = self._script.pop(0) if self._script else [TurnEvent(kind="text", text="Okay.")]
+        for ev in events:
+            yield ev
+
+    async def stream_reply(
+        self, messages: list[dict[str, str]], system_prompt: str
+    ) -> AsyncIterator[str]:
+        async for ev in self.stream_turn(messages, system_prompt, tools=None):
+            if ev.kind == "text" and ev.text:
+                yield ev.text
+
+
+def _settings(tmp_path: Path, **overrides) -> Settings:
+    defaults = dict(
+        llm_provider="gemini",
+        voice_model="gemini-3.1-flash-lite",
+        vision_model="gemini-4-hydrogen",
+        embedding_model="gemini-embedding-001",
+        gemini_thinking_level="minimal",
+        gemini_api_key="",
+        openai_api_key="",
+        anthropic_api_key="",
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'm3.db'}",
+        photo_storage_dir=str(tmp_path / "photos"),
+        twilio_account_sid="",
+        twilio_auth_token="",
+        twilio_verify_service_sid="",
+        twilio_phone_number="+15076906958",
+        twilio_validate_signature=False,
+        demo_fallback_pin="2468",
+        mem0_api_key="",
+        public_domain="",
+        tts_provider="",
+        tts_voice="",
+        silence_checkin_1_sec=60.0,
+        silence_checkin_2_sec=60.0,
+        silence_final_sec=60.0,
+        wrapup_silence_sec=60.0,
+        llm_hedge_delay_sec=2.5,
+        llm_first_token_timeout_sec=8.0,
+        prompt_debounce_sec=0.0,
+        prompt_fragment_debounce_sec=0.0,
+    )
+    defaults.update(overrides)
+    return Settings(**defaults)
+
+
+@pytest.fixture(autouse=True)
+def cleanup_app_overrides():
+    yield
+    app.state.llm_override = None
+    app.state.settings_override = None
+    app.state.vision_override = None
+    app.state.memory_override = None
+    app.state.db_override = None
+    app.state.db = None
+
+
+def test_mid_call_mms_bridge_filler_vision_and_gr03_audit(tmp_path: Path):
+    """FR-07, GR-03, NFR-01: Active verified call receives instant filler + observable damage + DB/SSE."""
+
+    async def run():
+        settings = _settings(tmp_path)
+        db = Database(settings.database_url)
+        await db.init_db()
+        async with db.session() as sess:
+            await seed_baseline_data(sess)
+            from app.services.policy_service import load_or_provision_caller_policy
+
+            ctx = await load_or_provision_caller_policy(sess, "+15553334444", holder_name="Maya")
+
+        registry = ActiveCallRegistry()
+        bus = DashboardEventBus()
+        spoken_log: list[str] = []
+
+        async def fake_send(txt: str) -> None:
+            spoken_log.append(txt)
+
+        st = initial_call_state("CA-MMS-1", "+15553334444")
+        st["is_verified"] = True
+        st["safety_status"] = "safe"
+        st["policy_id"] = ctx["policy_id"]
+        st["selected_vehicle_id"] = ctx["vehicles"][0]["vehicle_id"]
+        st["stage"] = ClaimStage.EVIDENCE_COLLECTION.value
+
+        live = LiveCallSession(
+            call_sid="CA-MMS-1",
+            caller_phone="+15553334444",
+            state=st,
+            send_text=fake_send,
+            cancel_silence=lambda: None,
+            arm_silence=lambda w, s: None,
+        )
+        registry.register(live)
+
+        res = await process_inbound_photo(
+            from_phone="+15553334444",
+            image_bytes=TINY_PNG,
+            mime_type="image/png",
+            message_sid="MM-123",
+            db=db,
+            settings=settings,
+            call_registry=registry,
+            event_bus=bus,
+            vision=FakeVisionAnalyzer(),
+        )
+        assert res["ok"] is True
+        assert res["active_call"] is True
+        # Instant anti-dead-air filler spoken FIRST, then observable-only damage summary with GR-03 disclaimer
+        assert len(spoken_log) == 2
+        assert spoken_log[0] == ANTI_DEAD_AIR_FILLER
+        assert "rear bumper" in spoken_log[1].lower()
+        assert "can't determine repair cost or fault" in spoken_log[1].lower()
+        assert live.state["photo_evidence_status"] == "attached"
+        assert live.state["photo_decision_made"] is True
+
+        async with db.session() as sess:
+            photos = (await sess.execute(select(PhotoEvidence))).scalars().all()
+            audits = (
+                await sess.execute(
+                    select(GuardrailAuditEvent).where(GuardrailAuditEvent.guardrail_id == "GR-03")
+                )
+            ).scalars().all()
+        await db.dispose()
+        return photos, audits
+
+    photos, audits = asyncio.run(run())
+    assert len(photos) == 1
+    assert Path(photos[0].storage_path).exists()
+    assert len(audits) == 1 and audits[0].outcome == "enforced"
+
+
+def test_mid_call_mms_blocked_when_caller_unverified(tmp_path: Path):
+    """GR-02: Unverified active caller texting MMS does NOT create PhotoEvidence rows."""
+
+    async def run():
+        settings = _settings(tmp_path)
+        db = Database(settings.database_url)
+        await db.init_db()
+        registry = ActiveCallRegistry()
+        bus = DashboardEventBus()
+        spoken: list[str] = []
+
+        async def fake_send(txt: str) -> None:
+            spoken.append(txt)
+
+        st = initial_call_state("CA-UNVER-MMS", "+15553335555")
+        registry.register(
+            LiveCallSession(
+                call_sid="CA-UNVER-MMS",
+                caller_phone="+15553335555",
+                state=st,
+                send_text=fake_send,
+                cancel_silence=lambda: None,
+                arm_silence=lambda w, s: None,
+            )
+        )
+        res = await process_inbound_photo(
+            from_phone="+15553335555",
+            image_bytes=TINY_PNG,
+            mime_type="image/png",
+            message_sid="MM-UNVER",
+            db=db,
+            settings=settings,
+            call_registry=registry,
+            event_bus=bus,
+            vision=FakeVisionAnalyzer(),
+        )
+        async with db.session() as sess:
+            photos = (await sess.execute(select(PhotoEvidence))).scalars().all()
+        await db.dispose()
+        return res, spoken, photos
+
+    res, spoken, photos = asyncio.run(run())
+    assert res["ok"] is False
+    assert "verif" in spoken[0].lower()
+    assert photos == []
+
+
+def test_dashboard_1click_status_toggle_out_of_call_mms_mem0_and_telemetry(tmp_path: Path):
+    """DR-01..DR-07, EVAL-13, EVAL-19: Submit claim -> /mms attaches photo -> 1-click 'in_review' -> Call #2 reads live status + Mem0 + Telemetry."""
+    settings = _settings(tmp_path)
+    mem_svc = MemoryService(settings, local_store_path=tmp_path / "mem.json")
+    app.state.settings_override = settings
+    app.state.db = None
+    app.state.db_override = None
+    app.state.vision_override = FakeVisionAnalyzer()
+    app.state.memory_override = mem_svc
+    app.state.call_registry = ActiveCallRegistry()
+    app.state.event_bus = DashboardEventBus()
+
+    phone = "+15557771234"
+    llm_call1 = ScriptedLLM(
+        [
+            [TurnEvent(kind="text", text="First, is anyone hurt?")],
+            [TurnEvent(kind="text", text="Please share your 4-digit PIN.")],
+            [TurnEvent(kind="tool_call", tool_name="verify_caller_code", tool_args={"code": "2468"})],
+            [TurnEvent(kind="text", text="Which vehicle was involved?")],
+            [TurnEvent(kind="tool_call", tool_name="select_vehicle", tool_args={"vehicle_query": "Honda Accord"})],
+            [TurnEvent(kind="text", text="Tell me what happened.")],
+            [
+                TurnEvent(
+                    kind="tool_call",
+                    tool_name="record_incident_details",
+                    tool_args={
+                        "holder_name": "Rohit",
+                        "incident_date": "today",
+                        "incident_time": "11:00 AM",
+                        "location": "Congress Ave, Austin, TX",
+                        "incident_type": "rear_end",
+                        "description": "Rear bumper dented at traffic light",
+                        "other_driver_involved": True,
+                        "vehicle_drivable": True,
+                    },
+                )
+            ],
+            [TurnEvent(kind="text", text="Text a photo or skip?")],
+            [TurnEvent(kind="tool_call", tool_name="record_photo_decision", tool_args={"action": "skip"})],
+            [TurnEvent(kind="text", text="Here is your summary. Confirm submission?")],
+            [TurnEvent(kind="tool_call", tool_name="submit_claim", tool_args={"caller_confirmed": "explicit_yes"})],
+            [TurnEvent(kind="text", text="Submitted as C-L-M, one zero zero one. Anything else?")],
+        ]
+    )
+    app.state.llm_override = llm_call1
+
+    def _recv_turn(ws):
+        parts = []
+        while True:
+            msg = ws.receive_json()
+            if msg["type"] == "text":
+                parts.append(msg["token"])
+                if msg["last"] is True:
+                    return "".join(parts)
+
+    with TestClient(app) as client:
+        # 1. Dashboard UI & public config strip (DR-06)
+        home = client.get("/")
+        assert home.status_code == 200
+        assert "Live Adjuster Review Dashboard" in home.text
+        cfg = client.get("/api/config").json()
+        assert cfg["fallback_pin"] == "2468"
+
+        # 2. Call #1 submits CLM-1001 + triggers 1 barge-in interruption (EVAL-19)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "setup", "callSid": "CA-M3-CALL1", "from": phone})
+            ws.send_json({"type": "prompt", "voicePrompt": "New accident."})
+            _recv_turn(ws)
+            ws.send_json({"type": "interrupt", "utteranceUntilInterrupt": "First"})
+            ws.send_json({"type": "prompt", "voicePrompt": "Nobody is hurt."})
+            _recv_turn(ws)
+            ws.send_json({"type": "prompt", "voicePrompt": "2468"})
+            _recv_turn(ws)
+            ws.send_json({"type": "prompt", "voicePrompt": "2023 Honda Accord"})
+            _recv_turn(ws)
+            ws.send_json({"type": "prompt", "voicePrompt": "Rear ended today at 11 AM on Congress Ave"})
+            _recv_turn(ws)
+            ws.send_json({"type": "prompt", "voicePrompt": "Skip photos for now"})
+            _recv_turn(ws)
+            ws.send_json({"type": "prompt", "voicePrompt": "Yes, submit it."})
+            reply = _recv_turn(ws)
+            assert "one zero zero one" in reply.lower()
+
+        # 3. Verify queue + claim detail + out-of-call /mms photo attachment
+        q = client.get("/api/claims").json()
+        assert len(q["submitted_claims"]) == 1
+        claim_id = q["submitted_claims"][0]["claim_id"]
+        assert q["submitted_claims"][0]["claim_number"] == "CLM-1001"
+
+        with patch(
+            "app.telephony.mms_routes.download_twilio_media",
+            new=AsyncMock(return_value=TINY_PNG),
+        ):
+            mms_resp = client.post(
+                "/mms",
+                data={
+                    "From": phone,
+                    "MessageSid": "MM-OUT-1",
+                    "NumMedia": "1",
+                    "MediaUrl0": "https://api.twilio.com/mock-media/1",
+                    "MediaContentType0": "image/png",
+                },
+            )
+            assert mms_resp.status_code == 200
+            assert "<Response/>" in mms_resp.text
+
+        detail = client.get(f"/api/claims/{claim_id}").json()
+        assert len(detail["photos"]) == 1
+        photo_url = detail["photos"][0]["photo_url"]
+        assert client.get(photo_url).status_code == 200
+
+        # 4. 1-Click Adjuster Status Update (DR-05) -> 'in_review'
+        patch_resp = client.patch(
+            f"/api/claims/{claim_id}/status",
+            json={"status": "in_review", "adjuster_notes": "Assigned to adjuster Sarah M."},
+        )
+        assert patch_resp.status_code == 200
+        assert patch_resp.json()["claim"]["status"] == "in_review"
+
+        # 5. Call #2: Returning caller memory + live updated 'in_review' status from DB (EVAL-13)
+        seen_prompts: list[str] = []
+
+        class CapturingCall2LLM(ScriptedLLM):
+            async def stream_turn(self, messages, system_prompt, tools=None):
+                seen_prompts.append(system_prompt)
+                async for ev in super().stream_turn(messages, system_prompt, tools):
+                    yield ev
+
+        app.state.llm_override = CapturingCall2LLM(
+            [
+                [TurnEvent(kind="text", text="Welcome back, Rohit! Please share your PIN.")],
+                [TurnEvent(kind="tool_call", tool_name="verify_caller_code", tool_args={"code": "2468"})],
+                [TurnEvent(kind="tool_call", tool_name="get_claim_status", tool_args={})],
+                [TurnEvent(kind="text", text="Claim CLM-1001 is now In Review. Anything else?")],
+            ]
+        )
+        with client.websocket_connect("/ws") as ws2:
+            ws2.send_json({"type": "setup", "callSid": "CA-M3-CALL2", "from": phone})
+            ws2.send_json({"type": "prompt", "voicePrompt": "Check on my existing claim."})
+            _recv_turn(ws2)
+            ws2.send_json({"type": "prompt", "voicePrompt": "2468"})
+            status_reply = _recv_turn(ws2)
+            assert "in review" in status_reply.lower()
+
+        # Verify Mem0/local returning-caller hint was injected AND live DB status 'in_review' was returned
+        assert any("Rohit" in p and "CLM-1001" in p for p in seen_prompts)
+        assert any("in_review" in p for p in seen_prompts)
+
+        # 6. Telemetry persisted & visible (DR-07, EVAL-19)
+        tel = client.get("/api/telemetry").json()["telemetry"]
+        call1_tel = next(t for t in tel if t["call_sid"] == "CA-M3-CALL1")
+        assert call1_tel["responses_completed"] >= 7
+        assert call1_tel["responses_interrupted"] == 1
+        assert call1_tel["tools_succeeded"] >= 5
+        assert call1_tel["estimated_cost_usd"] >= 0.0
+
+
+def test_best_effort_sms_receipt_handles_twilio_30034_without_crashing(tmp_path: Path):
+    """FR-12 & EVAL-15: Twilio Error 30034 (A2P 10DLC) degrades gracefully to Dashboard receipt."""
+    settings = _settings(
+        tmp_path,
+        twilio_account_sid="AC_TEST",
+        twilio_auth_token="AUTH_TEST",
+        twilio_phone_number="+15076906958",
+    )
+
+    class _FailMessages:
+        def create(self, **kwargs):
+            raise RuntimeError("Unable to create record: Error 30034 US A2P 10DLC unregistered")
+
+    class _FakeClient:
+        def __init__(self, sid, tok):
+            self.messages = _FailMessages()
+
+    with patch("twilio.rest.Client", _FakeClient):
+        res = asyncio.run(
+            send_claim_receipt_sms(
+                settings,
+                to_phone="+15551112222",
+                claim_number="CLM-1001",
+                claim_status="submitted",
+                photo_count=1,
+            )
+        )
+    assert res.status == "skipped_carrier_restriction"

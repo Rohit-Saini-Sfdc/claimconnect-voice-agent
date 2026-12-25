@@ -16,7 +16,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 | Step 1 | Enroll in Hackathon & Set Up Twilio Account | Done | 2026-12-24 |
 | Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Number Ready (Promo Pending Jan 5) | 2026-12-24 |
 | Step 3 | Requirements, Specs & Technical Design (FRD → Specs → Tech Design) | Complete — Ready for Final Review | 2026-12-24 |
-| Step 4 | Incremental Build & Local End-to-End Call Testing | In Progress (Milestone 2 LangGraph + DB + Guardrails Live) | 2026-12-24 |
+| Step 4 | Incremental Build & Local End-to-End Call Testing | Done (Milestones 1, 2 & 3 Complete & Live!) | 2026-12-24 |
 | Step 5 | Deployment, Observability & Evals | Pending | — |
 | Step 6 | Demo Video & Devpost Submission | Pending | — |
 
@@ -96,7 +96,11 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
   - Added core services (`verification_service.py` hybrid Twilio Verify OTP + DTMF/spoken fallback PIN `2468`, `policy_service.py` cold-call 2-vehicle auto-provisioning + active date/limit checks + role auth, `claim_service.py` natural date parser + draft recovery + duplicate detection + SHA-256 confirmation digests + sequential `CLM-XXXX`, `rag_service.py` batch `gemini-embedding-001` grounded policy wording search, `audit_service.py`).
   - Built 18-stage LangGraph `StateGraph` (`app/agent/state.py`, `app/agent/graph.py`, `app/agent/tool_registry.py`) enforcing `GR-01`–`GR-05` deterministically in Python, wired into `app/main.py` with DTMF keypad PIN buffering and dropped-call draft persistence (`J6`).
   - Verified **21/21 automated pytest tests passing** (`tests/test_milestone2_workflow.py` + `tests/test_voice_streaming.py`) plus a full 8-turn live Gemini end-to-end smoke test producing `CLM-1001` in 578–1,637ms per turn.
-- [ ] **4.5 — Milestone 3: Mid-Call MMS Vision + Live Adjuster Dashboard + Mem0:** Next stage after live phone test of Milestone 2.
+- [x] **4.5 — Milestone 3: Mid-Call MMS Photo Vision, Live Adjuster Dashboard & Mem0:**
+  - Added `ActiveCallRegistry` (`app/telephony/call_registry.py`), real-time SSE `DashboardEventBus` & `CallMetricsTracker` (`app/services/telemetry_service.py`), observable-only `GR-03` Pydantic Vision analyzer (`app/agent/vision_service.py`, `gemini-4-hydrogen` default + OpenAI swap), and `POST /mms` mid-call & out-of-call photo webhook (`app/telephony/mms_routes.py`) with `< 1s` anti-dead-air filler and disk storage.
+  - Added async `MemoryService` (`app/services/memory_service.py`, Mem0 Cloud REST API + resilient local fallback, hard 1.5s read timeout) and best-effort outbound SMS claim receipt (`app/telephony/twilio_clients.py`) handling A2P Error `30034` gracefully.
+  - Added Live Adjuster Review Dashboard (`app/api/dashboard_routes.py` + `app/static/dashboard.html`) with Judge Quick-Start Strip (`DR-06`), live SSE call monitor (`DR-01`), Claims/Drafts/Callbacks queue (`DR-02`), MMS photo & `GR-01`–`GR-05` audit inspector (`DR-03`, `DR-04`), **1-Click Adjuster Status Toggle (`DR-05`)** reflected immediately in Call #2, and collapsible live call telemetry/cost table (`DR-07`).
+  - Verified **26/26 automated pytest tests passing** (`2.25s`) + live `gemini-4-hydrogen` structured Vision smoke test.
 
 ---
 

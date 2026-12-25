@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClaimConnect AI — Live Adjuster Review Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131b31;
+      --panel-alt: #192340;
+      --border: #263357;
+      --text: #e8eefc;
+      --muted: #93a4cc;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a78bfa;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding: 16px 20px 40px;
+    }
+    .container { max-width: 1420px; margin: 0 auto; }
+
+    /* Top Header + Judge Quick-Start Strip (DR-06) */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-logo {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, #38bdf8, #6366f1);
+      display: grid; place-items: center; font-weight: 800; color: #071024;
+    }
+    .brand h1 { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; }
+    .brand p { font-size: 0.82rem; color: var(--muted); }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
+      background: rgba(34, 197, 94, 0.14); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.offline { background: var(--amber); box-shadow: none; }
+
+    .judge-strip {
+      background: linear-gradient(90deg, rgba(56,189,248,0.14), rgba(99,102,241,0.14));
+      border: 1px solid rgba(56,189,248,0.35);
+      border-radius: 12px;
+      padding: 14px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .judge-facts { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; }
+    .fact-box { display: flex; flex-direction: column; }
+    .fact-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .fact-val { font-size: 1.02rem; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; }
+    .judge-steps { font-size: 0.84rem; color: #cbd5f5; }
+    .judge-steps strong { color: #7dd3fc; }
+
+    /* Main Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.35fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 1024px) { .grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .card-header {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 12px; gap: 8px;
+    }
+    .card-title { font-size: 0.96rem; font-weight: 700; }
+    .subtext { font-size: 0.78rem; color: var(--muted); }
+
+    /* Stage Stepper */
+    .stepper {
+      display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px;
+    }
+    .step-chip {
+      font-size: 0.72rem; padding: 4px 9px; border-radius: 999px;
+      background: var(--panel-alt); color: var(--muted); border: 1px solid var(--border);
+    }
+    .step-chip.active {
+      background: rgba(56,189,248,0.2); color: #7dd3fc; border-color: var(--accent); font-weight: 700;
+    }
+    .step-chip.done {
+      background: rgba(34,197,94,0.16); color: #86efac; border-color: rgba(34,197,94,0.4);
+    }
+
+    /* Live Transcript */
+    .transcript {
+      max-height: 220px; overflow-y: auto;
+      background: #0c1226; border: 1px solid var(--border);
+      border-radius: 8px; padding: 10px;
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .bubble { font-size: 0.82rem; padding: 6px 10px; border-radius: 8px; max-width: 92%; }
+    .bubble.sarah { background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.25); align-self: flex-start; }
+    .bubble.caller { background: rgba(167,139,250,0.14); border: 1px solid rgba(167,139,250,0.28); align-self: flex-end; }
+    .bubble-role { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+
+    /* Tabs & Queue */
+    .tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+    .tab-btn {
+      background: var(--panel-alt); color: var(--muted); border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--accent); color: #061024; border-color: var(--accent); }
+
+    .queue-list { display: flex; flex-direction: column; gap: 8px; max-height: 390px; overflow-y: auto; }
+    .queue-row {
+      background: var(--panel-alt); border: 1px solid var(--border); border-radius: 10px;
+      padding: 11px 13px; cursor: pointer; transition: border-color 0.15s;
+    }
+    .queue-row:hover, .queue-row.selected { border-color: var(--accent); background: #1d2a4d; }
+    .row-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+    .claim-num { font-weight: 700; font-size: 0.92rem; color: #fff; }
+    .row-meta { font-size: 0.78rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; }
+
+    /* Badges */
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em;
+    }
+    .b-submitted { background: rgba(56,189,248,0.18); color: #7dd3fc; }
+    .b-in_review { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    .b-approved { background: rgba(34,197,94,0.2); color: #86efac; }
+    .b-needs_info { background: rgba(167,139,250,0.22); color: #ddd6fe; }
+    .b-coverage_review { background: rgba(245,158,11,0.25); color: #fbbf24; }
+    .b-closed, .b-draft { background: rgba(148,163,184,0.2); color: #cbd5e1; }
+    .b-danger { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    .b-gr-ok { background: rgba(34,197,94,0.16); color: #86efac; border: 1px solid rgba(34,197,94,0.35); }
+    .b-gr-warn { background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.35); }
+    .b-gr-block { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35); }
+
+    /* Inspector & 1-Click Status Buttons (DR-05) */
+    .action-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+    .btn {
+      padding: 7px 13px; border-radius: 8px; font-size: 0.8rem; font-weight: 700;
+      border: 1px solid var(--border); background: var(--panel-alt); color: var(--text); cursor: pointer;
+    }
+    .btn:hover { filter: brightness(1.12); }
+    .btn-review { background: rgba(245,158,11,0.22); border-color: #f59e0b; color: #fde68a; }
+    .btn-approve { background: rgba(34,197,94,0.22); border-color: #22c55e; color: #bbf7d0; }
+    .btn-info { background: rgba(167,139,250,0.22); border-color: #a78bfa; color: #ede9fe; }
+    .btn-close { background: rgba(148,163,184,0.18); border-color: #64748b; color: #e2e8f0; }
+
+    .facts-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px;
+      background: #0d1429; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; margin-bottom: 14px; font-size: 0.82rem;
+    }
+    .facts-grid span.k { color: var(--muted); display: block; font-size: 0.7rem; text-transform: uppercase; }
+
+    /* Photos Gallery */
+    .photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .photo-card {
+      background: #0d1429; border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+    }
+    .photo-card img { width: 100%; height: 150px; object-fit: cover; display: block; background: #070b17; }
+    .photo-body { padding: 10px; font-size: 0.78rem; }
+    .tag { display: inline-block; background: rgba(56,189,248,0.14); color: #bae6fd; padding: 2px 7px; border-radius: 6px; margin: 2px 4px 2px 0; font-size: 0.72rem; }
+
+    /* Guardrail Timeline */
+    .timeline { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+    .tl-item {
+      display: flex; align-items: baseline; gap: 8px; font-size: 0.79rem;
+      background: #0d1429; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border);
+    }
+
+    /* Telemetry Collapsible (DR-07) */
+    details.telemetry summary {
+      cursor: pointer; font-weight: 700; font-size: 0.92rem; list-style: none;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    table.tel-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.78rem; }
+    table.tel-table th, table.tel-table td {
+      text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+    table.tel-table th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 0.7rem; }
+
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: #064e3b; color: #d1fae5;
+      border: 1px solid #10b981; padding: 10px 16px; border-radius: 10px; font-size: 0.84rem;
+      font-weight: 600; box-shadow: 0 10px 25px rgba(0,0,0,0.45); display: none; z-index: 999;
+    }
+    .empty { color: var(--muted); font-size: 0.84rem; padding: 14px 4px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="brand">
+        <div class="brand-logo">CC</div>
+        <div>
+          <h1>ClaimConnect AI — Live Adjuster Review Dashboard</h1>
+          <p>Real-Time Twilio Conversation Relay · LangGraph Guardrails · Mid-Call MMS Vision</p>
+        </div>
+      </div>
+      <div class="status-pill" id="sse-pill">
+        <span class="dot" id="sse-dot"></span>
+        <span id="sse-text">Connecting Live SSE…</span>
+      </div>
+    </div>
+
+    <!-- DR-06: Judge Quick-Start Strip -->
+    <div class="judge-strip">
+      <div class="judge-facts">
+        <div class="fact-box">
+          <span class="fact-label">Live Hotline Number</span>
+          <span class="fact-val" id="hotline-num">+1 507 690 6958</span>
+        </div>
+        <div class="fact-box">
+          <span class="fact-label">Fallback Verification PIN</span>
+          <span class="fact-val" id="fallback-pin">2468</span>
+        </div>
+        <div class="fact-box">
+          <span class="fact-label">Voice / Vision Stack</span>
+          <span class="fact-val" id="model-stack" style="font-size:0.86rem;">gemini-3.1-flash-lite · gemini-4-hydrogen</span>
+        </div>
+      </div>
+      <div class="judge-steps">
+        <strong>1.</strong> Call &amp; verify (OTP or PIN <strong>2468</strong>) + text a damage photo via MMS &nbsp;→&nbsp;
+        <strong>2.</strong> Click <strong>Mark In Review</strong> below &nbsp;→&nbsp;
+        <strong>3.</strong> Call back to hear live status via memory
+      </div>
+    </div>
+
+    <div class="grid">
+      <!-- LEFT COLUMN: Active Call Monitor + Queue -->
+      <div>
+        <!-- DR-01: Active Call Live Monitor -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Live Call Monitor</span>
+            <span class="subtext" id="active-call-count">0 active calls</span>
+          </div>
+          <div id="active-calls-body">
+            <div class="empty">No active phone call right now. Dial the hotline above to watch live turns &amp; MMS photos appear here in real time.</div>
+          </div>
+        </div>
+
+        <!-- DR-02: Claims, Drafts & Escalations Queue -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Claims, Drafts &amp; Safety Queue</span>
+            <button class="btn" onclick="refreshAll()" style="padding:4px 10px;font-size:0.74rem;">Refresh</button>
+          </div>
+          <div class="tabs">
+            <button class="tab-btn active" id="tab-submitted" onclick="setTab('submitted')">Submitted Claims (<span id="cnt-submitted">0</span>)</button>
+            <button class="tab-btn" id="tab-drafts" onclick="setTab('drafts')">Dropped Drafts (<span id="cnt-drafts">0</span>)</button>
+            <button class="tab-btn" id="tab-callbacks" onclick="setTab('callbacks')">Escalations &amp; Callbacks (<span id="cnt-callbacks">0</span>)</button>
+          </div>
+          <div class="queue-list" id="queue-list">
+            <div class="empty">Loading queue…</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN: Claim Evidence & Guardrail Inspector -->
+      <div>
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Claim Evidence, Policy &amp; Guardrail Inspector</span>
+            <span class="subtext" id="inspector-sub">Select any claim or draft from the queue</span>
+          </div>
+          <div id="inspector-body">
+            <div class="empty">Select a submitted claim or dropped draft on the left to view incident details, policy coverages, MMS damage photos, guardrail audit timeline, and 1-click adjuster status controls.</div>
+          </div>
+        </div>
+
+        <!-- DR-07: Collapsible Live Call Telemetry & Cost Analytics -->
+        <div class="card">
+          <details class="telemetry" id="telemetry-panel">
+            <summary>
+              <span>Live Call Telemetry &amp; Estimated Cost Analytics (DR-07)</span>
+              <span class="subtext">Click to expand · Estimates only, not a billing statement</span>
+            </summary>
+            <div id="telemetry-body" style="margin-top:10px;">
+              <div class="empty">No call telemetry recorded yet.</div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let currentTab = 'submitted';
+    let selectedClaimId = null;
+    let queueData = { submitted_claims: [], drafts: [], callbacks: [], active_calls: [] };
+
+    const STAGES_ORDER = ['SAFETY_TRIAGE', 'IDENTITY_VERIFICATION', 'VEHICLE_SELECTION', 'INCIDENT_INTAKE', 'EVIDENCE_COLLECTION', 'CONFIRMATION_READBACK', 'WRAP_UP'];
+    const STAGE_LABELS = {
+      SAFETY_TRIAGE: 'Safety',
+      IDENTITY_VERIFICATION: 'Verified',
+      VEHICLE_SELECTION: 'Vehicle',
+      INCIDENT_INTAKE: 'Intake',
+      EVIDENCE_COLLECTION: 'Photos',
+      CONFIRMATION_READBACK: 'Confirm',
+      WRAP_UP: 'Submitted'
+    };
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      setTimeout(() => { t.style.display = 'none'; }, 3200);
+    }
+
+    function badgeClass(status) {
+      return 'badge b-' + String(status || 'draft').toLowerCase().replace(/[^a-z0-9_]/g, '');
+    }
+
+    function setTab(tab) {
+      currentTab = tab;
+      ['submitted', 'drafts', 'callbacks'].forEach(t => {
+        document.getElementById('tab-' + t).classList.toggle('active', t === tab);
+      });
+      renderQueue();
+    }
+
+    function renderActiveCalls(calls) {
+      document.getElementById('active-call-count').textContent = calls.length + (calls.length === 1 ? ' active call' : ' active calls');
+      const box = document.getElementById('active-calls-body');
+      if (!calls.length) {
+        box.innerHTML = '<div class="empty">No active phone call right now. Dial the hotline above to watch live turns &amp; MMS photos appear here in real time.</div>';
+        return;
+      }
+      box.innerHTML = calls.map(c => {
+        const curIdx = STAGES_ORDER.indexOf(c.stage);
+        const chips = STAGES_ORDER.map((st, idx) => {
+          const cls = st === c.stage ? 'step-chip active' : (curIdx > idx ? 'step-chip done' : 'step-chip');
+          return `<span class="${cls}">${STAGE_LABELS[st]}</span>`;
+        }).join('');
+        const authBadge = c.is_verified
+          ? `<span class="badge b-approved">Verified (${esc(c.verification_method)})</span>`
+          : `<span class="badge b-draft">Unverified</span>`;
+        const msgs = (c.transcript || []).map(m =>
+          `<div class="bubble ${m.speaker === 'caller' ? 'caller' : 'sarah'}">
+             <div class="bubble-role">${esc(m.speaker)}</div>
+             <div>${esc(m.text)}</div>
+           </div>`
+        ).join('') || '<div class="subtext">Waiting for first utterance…</div>';
+        const thumbs = (c.photos || []).map(p =>
+          `<img src="${esc(p.photo_url)}" alt="Damage photo" style="width:70px;height:52px;object-fit:cover;border-radius:6px;border:1px solid #38bdf8;" />`
+        ).join('');
+        return `
+          <div style="background:#0d1429;border:1px solid #263357;border-radius:10px;padding:12px;margin-bottom:10px;">
+            <div class="row-top">
+              <div><strong>${esc(c.holder_name || 'Caller')}</strong> <span class="subtext">${esc(c.caller_phone_masked)}</span></div>
+              <div>${authBadge} <span class="badge b-submitted">${esc(c.stage)}</span></div>
+            </div>
+            <div class="subtext">${c.policy_number ? 'Policy ' + esc(c.policy_number) : 'Policy pending verification'}${c.selected_vehicle_name ? ' · ' + esc(c.selected_vehicle_name) : ''} · Photos: ${c.photo_count || 0}</div>
+            <div class="stepper">${chips}</div>
+            ${thumbs ? `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">${thumbs}</div>` : ''}
+            <div class="transcript">${msgs}</div>
+          </div>`;
+      }).join('');
+    }
+
+    function renderQueue() {
+      document.getElementById('cnt-submitted').textContent = queueData.submitted_claims.length;
+      document.getElementById('cnt-drafts').textContent = queueData.drafts.length;
+      document.getElementById('cnt-callbacks').textContent = queueData.callbacks.length;
+
+      const list = document.getElementById('queue-list');
+      if (currentTab === 'callbacks') {
+        if (!queueData.callbacks.length) {
+          list.innerHTML = '<div class="empty">No safety escalations or auth callbacks logged.</div>';
+          return;
+        }
+        list.innerHTML = queueData.callbacks.map(cb => `
+          <div class="queue-row">
+            <div class="row-top">
+              <span class="claim-num">${esc(cb.caller_phone_masked)}</span>
+              <span class="badge b-danger">${esc(cb.reason)}</span>
+            </div>
+            <div class="row-meta"><span>${esc(cb.notes)}</span><span>${esc((cb.created_at || '').slice(0, 19).replace('T', ' '))}</span></div>
+          </div>`).join('');
+        return;
+      }
+
+      const items = currentTab === 'submitted' ? queueData.submitted_claims : queueData.drafts;
+      if (!items.length) {
+        list.innerHTML = `<div class="empty">No ${currentTab === 'submitted' ? 'submitted claims' : 'dropped drafts'} yet.</div>`;
+        return;
+      }
+      list.innerHTML = items.map(c => `
+        <div class="queue-row ${c.claim_id === selectedClaimId ? 'selected' : ''}" onclick="inspectClaim('${esc(c.claim_id)}')">
+          <div class="row-top">
+            <span class="claim-num">${esc(c.claim_number || 'DRAFT — Call Dropped')}</span>
+            <span class="${badgeClass(c.status)}">${esc(c.status.replace('_', ' '))}</span>
+          </div>
+          <div class="row-meta">
+            <span>${esc(c.holder_name)} (${esc(c.caller_phone_masked)})</span>
+            <span>${esc(c.vehicle_name)}</span>
+            <span>Photos: ${c.photo_count}</span>
+            <span>Guardrails: ${c.guardrail_event_count}</span>
+          </div>
+          ${c.location || c.incident_type ? `<div class="subtext" style="margin-top:4px;">${esc((c.incident_type || '').replace('_', ' '))} ${c.incident_date ? '· ' + esc(c.incident_date) : ''} ${c.location ? '· ' + esc(c.location) : ''}</div>` : ''}
+        </div>`).join('');
+    }
+
+    async function inspectClaim(claimId) {
+      selectedClaimId = claimId;
+      renderQueue();
+      const resp = await fetch('/api/claims/' + encodeURIComponent(claimId));
+      if (!resp.ok) return;
+      const d = await resp.json();
+      const c = d.claim;
+      const pol = d.policy;
+
+      document.getElementById('inspector-sub').textContent = (c.claim_number || 'Draft') + ' · ' + c.caller_phone_masked;
+
+      const statusButtons = c.status === 'draft' ? '' : `
+        <div class="action-bar">
+          <button class="btn btn-review" onclick="updateStatus('${esc(c.claim_id)}', 'in_review')">Mark In Review</button>
+          <button class="btn btn-approve" onclick="updateStatus('${esc(c.claim_id)}', 'approved')">Approve</button>
+          <button class="btn btn-info" onclick="updateStatus('${esc(c.claim_id)}', 'needs_info')">Needs Info</button>
+          <button class="btn btn-close" onclick="updateStatus('${esc(c.claim_id)}', 'closed')">Close</button>
+        </div>`;
+
+      const covHtml = (pol && pol.coverages ? pol.coverages : [])
+        .filter(x => ['collision', 'comprehensive', 'rental', 'roadside_towing'].includes(x.coverage_type))
+        .map(x => {
+          const detail = x.deductible_usd ? '$' + x.deductible_usd + ' ded' : (x.per_day_limit_usd ? '$' + x.per_day_limit_usd + '/day' : '$' + x.limit_amount_usd);
+          return `<span class="tag">${esc(x.coverage_type)}: ${esc(detail)}</span>`;
+        }).join('');
+
+      const photosHtml = (d.photos || []).length
+        ? `<div class="photo-grid">` + d.photos.map(p => {
+            const vs = p.vision_summary || {};
+            const areas = (vs.damaged_areas || []).map(a => `<span class="tag">${esc(a)}</span>`).join('');
+            const obs = (vs.observable_damage || []).map(o => `<li>${esc(o)}</li>`).join('');
+            return `
+              <div class="photo-card">
+                <img src="${esc(p.photo_url)}" alt="Uploaded vehicle photo" />
+                <div class="photo-body">
+                  <div style="margin-bottom:6px;"><span class="badge b-gr-ok">GR-03 No-Fault / No-Cost Enforced</span></div>
+                  <div style="margin-bottom:5px;">${areas || '<span class="tag">vehicle photo</span>'} <span class="badge b-draft">${esc(vs.severity_band || 'unclear')}</span></div>
+                  <ul style="padding-left:16px;color:#cbd5e1;">${obs || '<li>Observable photo attached</li>'}</ul>
+                </div>
+              </div>`;
+          }).join('') + `</div>`
+        : '<div class="subtext" style="margin-bottom:12px;">No MMS damage photos attached yet (status: ' + esc(c.photo_evidence_status) + ').</div>';
+
+      const auditsHtml = (d.guardrail_events || []).length
+        ? `<div class="timeline">` + d.guardrail_events.map(ev => {
+            const cls = ev.outcome === 'passed' ? 'b-gr-ok' : (ev.outcome === 'enforced' ? 'b-gr-warn' : 'b-gr-block');
+            return `<div class="tl-item"><span class="badge ${cls}">${esc(ev.guardrail_id)} ${esc(ev.outcome)}</span><span>${esc(ev.summary)}</span></div>`;
+          }).join('') + `</div>`
+        : '<div class="subtext">No guardrail events recorded.</div>';
+
+      const smsLabel = c.sms_receipt_status === 'sent'
+        ? '<span class="badge b-approved">SMS Sent</span>'
+        : '<span class="badge b-submitted">Dashboard Receipt (' + esc(c.sms_receipt_status) + ')</span>';
+
+      document.getElementById('inspector-body').innerHTML = `
+        <div class="row-top" style="margin-bottom:6px;">
+          <div style="font-size:1.1rem;font-weight:800;">${esc(c.claim_number || 'UNSUBMITTED DRAFT')}</div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            ${smsLabel}
+            <span class="${badgeClass(c.status)}">${esc(c.status.replace('_', ' '))}</span>
+          </div>
+        </div>
+        ${statusButtons}
+        <div class="facts-grid">
+          <div><span class="k">Policyholder</span>${esc(c.holder_name)} (${esc(c.caller_phone_masked)})</div>
+          <div><span class="k">Policy &amp; Dates</span>${pol ? esc(pol.policy_number) + ' (' + esc(pol.status) + ', ' + esc(pol.effective_date) + ' → ' + esc(pol.expiration_date) + ')' : '—'}</div>
+          <div><span class="k">Vehicle</span>${esc(c.vehicle_name || 'Not selected')}</div>
+          <div><span class="k">Policy In Force on Date</span>${c.policy_in_force === false ? '<span class="badge b-coverage_review">No — Coverage Review</span>' : (c.policy_in_force === true ? '<span class="badge b-approved">Yes — Active</span>' : '—')}</div>
+          <div><span class="k">Incident</span>${esc((c.incident_type || '—').replace('_', ' '))} · ${esc(c.incident_date || '—')} ${esc(c.incident_time || '')}</div>
+          <div><span class="k">Location</span>${esc(c.location || '—')}</div>
+          <div style="grid-column:span 2;"><span class="k">Description</span>${esc(c.description || '—')}</div>
+          <div style="grid-column:span 2;"><span class="k">SQL Policy Coverages</span>${covHtml || '—'}</div>
+        </div>
+        <div style="font-weight:700;font-size:0.86rem;margin-bottom:8px;">Attached MMS Damage Photos &amp; Vision Observations (DR-03)</div>
+        ${photosHtml}
+        <div style="font-weight:700;font-size:0.86rem;margin-bottom:8px;">Guardrail Audit Timeline (DR-04)</div>
+        ${auditsHtml}
+      `;
+    }
+
+    async function updateStatus(claimId, newStatus) {
+      const resp = await fetch('/api/claims/' + encodeURIComponent(claimId) + '/status', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: newStatus })
+      });
+      if (resp.ok) {
+        const res = await resp.json();
+        showToast((res.claim.claim_number || 'Claim') + ' marked "' + newStatus.replace('_', ' ') + '" — Call #2 will hear this live!');
+        await refreshAll();
+        await inspectClaim(claimId);
+      }
+    }
+
+    async function loadTelemetry() {
+      const resp = await fetch('/api/telemetry');
+      if (!resp.ok) return;
+      const { telemetry } = await resp.json();
+      const box = document.getElementById('telemetry-body');
+      if (!telemetry || !telemetry.length) {
+        box.innerHTML = '<div class="empty">No call telemetry recorded yet.</div>';
+        return;
+      }
+      box.innerHTML = `
+        <table class="tel-table">
+          <thead>
+            <tr>
+              <th>Caller</th><th>Model</th><th>Duration</th><th>Avg TTFT</th><th>Turns / Int.</th><th>Tools Ok/Err</th><th>Tokens (In/Out)</th><th>Est. Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${telemetry.map(t => `
+              <tr>
+                <td>${esc(t.caller_phone_masked)}</td>
+                <td>${esc(t.model)}</td>
+                <td>${esc(t.duration_sec)}s</td>
+                <td>${esc(t.ttft_avg_ms)}ms</td>
+                <td>${esc(t.responses_completed)} / ${esc(t.responses_interrupted)}</td>
+                <td>${esc(t.tools_succeeded)} / ${esc(t.tools_failed)}</td>
+                <td>${esc(t.input_tokens)} / ${esc(t.output_tokens)}</td>
+                <td>$${Number(t.estimated_cost_usd || 0).toFixed(5)}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`;
+    }
+
+    async function refreshAll() {
+      const [cfgResp, claimsResp] = await Promise.all([fetch('/api/config'), fetch('/api/claims')]);
+      if (cfgResp.ok) {
+        const cfg = await cfgResp.json();
+        document.getElementById('hotline-num').textContent = cfg.hotline_number;
+        document.getElementById('fallback-pin').textContent = cfg.fallback_pin;
+        document.getElementById('model-stack').textContent = cfg.voice_model + ' · ' + cfg.vision_model;
+      }
+      if (claimsResp.ok) {
+        queueData = await claimsResp.json();
+        renderActiveCalls(queueData.active_calls || []);
+        renderQueue();
+        if (selectedClaimId) {
+          inspectClaim(selectedClaimId);
+        } else if (queueData.submitted_claims.length) {
+          inspectClaim(queueData.submitted_claims[0].claim_id);
+        }
+      }
+      loadTelemetry();
+    }
+
+    function connectSSE() {
+      const es = new EventSource('/api/events/stream');
+      const dot = document.getElementById('sse-dot');
+      const txt = document.getElementById('sse-text');
+      es.addEventListener('connected', () => {
+        dot.classList.remove('offline');
+        txt.textContent = 'Live SSE Connected';
+      });
+      ['call_started', 'stage_changed', 'transcript', 'photo_attached', 'claim_created', 'claim_updated', 'telemetry_updated', 'call_ended']
+        .forEach(ev => es.addEventListener(ev, () => refreshAll()));
+      es.onerror = () => {
+        dot.classList.add('offline');
+        txt.textContent = 'Reconnecting Live SSE…';
+      };
+    }
+
+    refreshAll();
+    connectSSE();
+  </script>
+</body>
+</html>

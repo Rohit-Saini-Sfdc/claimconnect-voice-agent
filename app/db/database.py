@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import StaticPool
 
 from app.db.models import Base
 
@@ -48,11 +49,11 @@ class Database:
         self.url = normalize_database_url(database_url)
         self.is_postgres = self.url.startswith("postgresql")
         _ensure_sqlite_dir(self.url)
-        self.engine: AsyncEngine = create_async_engine(
-            self.url,
-            future=True,
-            pool_pre_ping=True,
-        )
+        engine_kwargs: dict = {"future": True, "pool_pre_ping": True}
+        if self.url.startswith("sqlite") and ":memory:" in self.url:
+            engine_kwargs["poolclass"] = StaticPool
+            engine_kwargs["connect_args"] = {"check_same_thread": False}
+        self.engine: AsyncEngine = create_async_engine(self.url, **engine_kwargs)
         self.session_factory = async_sessionmaker(
             self.engine,
             class_=AsyncSession,

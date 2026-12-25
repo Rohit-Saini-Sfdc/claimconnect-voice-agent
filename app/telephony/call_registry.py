@@ -1,0 +1,79 @@
+"""ActiveCallRegistry bridging live /ws voice calls with inbound /mms photo webhooks."""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from app.agent.state import ClaimAgentState
+from app.db.seed import mask_phone, normalize_phone
+
+
+@dataclass
+class LiveCallSession:
+    """In-memory handle for an active Conversation Relay voice session."""
+
+    call_sid: str
+    caller_phone: str  # Normalized E.164
+    state: ClaimAgentState
+    send_text: Callable[[str], Awaitable[None]]
+    cancel_silence: Callable[[], None]
+    arm_silence: Callable[[bool, str], None]
+    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    transcript: list[dict[str, Any]] = field(default_factory=list)
+    photos: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dashboard_dict(self) -> dict[str, Any]:
+        return {
+            "call_sid": self.call_sid,
+            "caller_phone_masked": mask_phone(self.caller_phone),
+            "stage": self.state.get("stage", "GREETING_AND_INTENT"),
+            "intent": self.state.get("intent", "unknown"),
+            "safety_status": self.state.get("safety_status", "unknown"),
+            "is_verified": bool(self.state.get("is_verified", False)),
+            "verification_method": self.state.get("verification_method", "none"),
+            "holder_name": self.state.get("holder_name"),
+            "policy_number": self.state.get("policy_number"),
+            "selected_vehicle_name": self.state.get("selected_vehicle_name"),
+            "photo_count": len(self.photos),
+            "photos": list(self.photos[-5:]),
+            "transcript": list(self.transcript[-16:]),
+            "started_at": self.started_at.isoformat(),
+        }
+
+
+class ActiveCallRegistry:
+    """Thread/async-safe registry mapping normalized E.164 phone and CallSid to live calls."""
+
+    def __init__(self) -> None:
+        self._by_sid: dict[str, LiveCallSession] = {}
+        self._by_phone: dict[str, str] = {}  # normalized phone -> call_sid
+
+    def register(self, session: LiveCallSession) -> None:
+        phone = normalize_phone(session.caller_phone)
+        session.caller_phone = phone
+        self._by_sid[session.call_sid] = session
+        if phone:
+            self._by_phone[phone] = session.call_sid
+
+    def unregister(self, call_sid: str) -> LiveCallSession | None:
+        session = self._by_sid.pop(call_sid, None)
+        if session and session.caller_phone:
+            if self._by_phone.get(session.caller_phone) == call_sid:
+                self._by_phone.pop(session.caller_phone, None)
+        return session
+
+    def get_by_sid(self, call_sid: str) -> LiveCallSession | None:
+        return self._by_sid.get(call_sid)
+
+    def get_by_phone(self, phone: str) -> LiveCallSession | None:
+        normalized = normalize_phone(phone)
+        sid = self._by_phone.get(normalized)
+        return self._by_sid.get(sid) if sid else None
+
+    def list_active(self) -> list[LiveCallSession]:
+        return list(self._by_sid.values())
+
+    def clear(self) -> None:
+        self._by_sid.clear()
+        self._by_phone.clear()

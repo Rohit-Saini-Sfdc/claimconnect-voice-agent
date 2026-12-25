@@ -19,10 +19,14 @@ class Settings:
     openai_api_key: str
     anthropic_api_key: str
     database_url: str
+    photo_storage_dir: str
     twilio_account_sid: str
     twilio_auth_token: str
     twilio_verify_service_sid: str
+    twilio_phone_number: str
+    twilio_validate_signature: bool
     demo_fallback_pin: str
+    mem0_api_key: str
     public_domain: str
     tts_provider: str
     tts_voice: str
@@ -50,10 +54,15 @@ def load_settings() -> Settings:
         database_url=os.getenv(
             "DATABASE_URL", "sqlite+aiosqlite:///./data/claimconnect.db"
         ).strip(),
+        photo_storage_dir=os.getenv("PHOTO_STORAGE_DIR", "./data/photos").strip(),
         twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", "").strip(),
         twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", "").strip(),
         twilio_verify_service_sid=os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip(),
+        twilio_phone_number=os.getenv("TWILIO_PHONE_NUMBER", "+15076906958").strip(),
+        twilio_validate_signature=os.getenv("TWILIO_VALIDATE_SIGNATURE", "false").strip().lower()
+        in {"1", "true", "yes"},
         demo_fallback_pin=os.getenv("DEMO_FALLBACK_PIN", "2468").strip() or "2468",
+        mem0_api_key=os.getenv("MEM0_API_KEY", "").strip(),
         public_domain=os.getenv("PUBLIC_DOMAIN", "").strip(),
         tts_provider=os.getenv("TTS_PROVIDER", "").strip(),
         tts_voice=os.getenv("TTS_VOICE", "").strip(),

@@ -51,10 +51,14 @@ def _test_settings(**overrides) -> Settings:
         openai_api_key="",
         anthropic_api_key="",
         database_url="sqlite+aiosqlite:///:memory:",
+        photo_storage_dir="./data/test_photos",
         twilio_account_sid="",
         twilio_auth_token="",
         twilio_verify_service_sid="",
+        twilio_phone_number="+15076906958",
+        twilio_validate_signature=False,
         demo_fallback_pin="2468",
+        mem0_api_key="",
         public_domain="",
         tts_provider="",
         tts_voice="",
@@ -84,8 +88,13 @@ def reset_app_state():
     app.state.settings_override = None
 
 
-def test_health_and_twiml():
-    client = TestClient(app)
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+def test_health_and_twiml(client):
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
@@ -99,7 +108,7 @@ def test_health_and_twiml():
     assert 'interruptSensitivity="medium"' in twiml.text
 
 
-def test_streaming_tokens_and_clean_end_call_marker():
+def test_streaming_tokens_and_clean_end_call_marker(client):
     fake = FakeStreamingLLM(
         [
             ["I'm sorry to hear that. ", "First, is anyone hurt?"],
@@ -107,7 +116,6 @@ def test_streaming_tokens_and_clean_end_call_marker():
         ]
     )
     app.state.llm_override = fake
-    client = TestClient(app)
 
     with client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "setup", "callSid": "CA-STREAM-1"})
@@ -138,7 +146,7 @@ def test_streaming_tokens_and_clean_end_call_marker():
         assert second[-1] == {"type": "end"}
 
 
-def test_interrupt_truncates_history_to_what_caller_heard():
+def test_interrupt_truncates_history_to_what_caller_heard(client):
     fake = FakeStreamingLLM(
         [
             ["I'm sorry to hear that. ", "First, is anyone hurt or in immediate danger?"],
@@ -146,7 +154,6 @@ def test_interrupt_truncates_history_to_what_caller_heard():
         ]
     )
     app.state.llm_override = fake
-    client = TestClient(app)
 
     with client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "setup", "callSid": "CA-INT-1"})
@@ -215,7 +222,7 @@ def test_silence_guard_waits_for_tts_playback_and_records_checkins():
     assert recorded == [CHECKIN_1_TEXT, CHECKIN_2_TEXT, SILENCE_GOODBYE_TEXT]
 
 
-def test_silence_checkin_is_added_to_llm_history():
+def test_silence_checkin_is_added_to_llm_history(client):
     """When caller replies 'Yeah, I'm here.' after a check-in, LLM sees the check-in in history."""
     fake = FakeStreamingLLM([["Great, go ahead whenever you're ready."]])
     app.state.settings_override = _test_settings(
@@ -224,7 +231,6 @@ def test_silence_checkin_is_added_to_llm_history():
         silence_final_sec=5.0,
     )
     app.state.llm_override = fake
-    client = TestClient(app)
 
     # Patch SilenceGuard playback delay to 0 in this test via short welcome + tiny wait
     from app.telephony import silence_guard as sg_mod
@@ -285,7 +291,7 @@ def test_llm_factory_rejects_unknown_provider_and_missing_keys():
         build_voice_llm(_test_settings(llm_provider="gemini", gemini_api_key=""))
 
 
-def test_end_call_blocked_when_reply_ends_with_question():
+def test_end_call_blocked_when_reply_ends_with_question(client):
     fake = FakeStreamingLLM(
         [
             ["That is a relief to hear. Is there anything else I can help with today? ", END_CALL_MARKER],
@@ -293,7 +299,6 @@ def test_end_call_blocked_when_reply_ends_with_question():
         ]
     )
     app.state.llm_override = fake
-    client = TestClient(app)
 
     with client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "setup", "callSid": "CA-Q-1"})
@@ -339,21 +344,21 @@ def test_silent_hedged_retry_beats_stalled_primary_without_filler():
         llm_first_token_timeout_sec=0.4,
     )
     app.state.llm_override = llm
-    client = TestClient(app)
 
-    with client.websocket_connect("/ws") as ws:
-        ws.send_json({"type": "setup", "callSid": "CA-HEDGE-1"})
-        ws.send_json({"type": "prompt", "voicePrompt": "A new accident."})
-        parts = []
-        while True:
-            msg = ws.receive_json()
-            parts.append(msg["token"])
-            if msg["last"] is True:
-                break
-        combined = "".join(parts)
-        assert "is anyone hurt?" in combined
-        assert "One moment" not in combined
-        assert llm.calls == 2
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "setup", "callSid": "CA-HEDGE-1"})
+            ws.send_json({"type": "prompt", "voicePrompt": "A new accident."})
+            parts = []
+            while True:
+                msg = ws.receive_json()
+                parts.append(msg["token"])
+                if msg["last"] is True:
+                    break
+            combined = "".join(parts)
+            assert "is anyone hurt?" in combined
+            assert "One moment" not in combined
+            assert llm.calls == 2
 
 
 def test_prompt_coalescing_merges_split_utterances_into_one_llm_call():
@@ -363,19 +368,19 @@ def test_prompt_coalescing_merges_split_utterances_into_one_llm_call():
         prompt_fragment_debounce_sec=0.10,
     )
     app.state.llm_override = fake
-    client = TestClient(app)
 
-    with client.websocket_connect("/ws") as ws:
-        ws.send_json({"type": "setup", "callSid": "CA-COAL-1"})
-        ws.send_json({"type": "prompt", "voicePrompt": "A person hit my car."})
-        ws.send_json({"type": "prompt", "voicePrompt": "From the back."})
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "setup", "callSid": "CA-COAL-1"})
+            ws.send_json({"type": "prompt", "voicePrompt": "A person hit my car."})
+            ws.send_json({"type": "prompt", "voicePrompt": "From the back."})
 
-        parts = []
-        while True:
-            msg = ws.receive_json()
-            parts.append(msg["token"])
-            if msg["last"] is True:
-                break
+            parts = []
+            while True:
+                msg = ws.receive_json()
+                parts.append(msg["token"])
+                if msg["last"] is True:
+                    break
 
     assert len(fake.seen_histories) == 1
     assert fake.seen_histories[0][-1] == {
@@ -400,10 +405,9 @@ def test_fragment_debounce_and_consecutive_user_turn_merging():
     ]
 
 
-def test_checkin_hello_does_not_cancel_inflight_generation():
+def test_checkin_hello_does_not_cancel_inflight_generation(client):
     fake = FakeStreamingLLM([["I'm here. First, is anyone hurt?"]], delay_sec=0.05)
     app.state.llm_override = fake
-    client = TestClient(app)
 
     with client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "setup", "callSid": "CA-HELLO-1"})

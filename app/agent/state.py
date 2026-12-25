@@ -83,6 +83,9 @@ class ClaimAgentState(TypedDict, total=False):
     submitted_claim_number: str | None
     submitted_claim_status: str | None
 
+    # Cross-call conversational memory hints (Mem0 — never overrides SQL or verification!)
+    memory_context: list[str]
+
     # Turn runtime fields
     user_message: str
     history: list[dict[str, str]]
@@ -144,6 +147,7 @@ def initial_call_state(call_sid: str, caller_phone: str) -> ClaimAgentState:
         submitted_claim_id=None,
         submitted_claim_number=None,
         submitted_claim_status=None,
+        memory_context=[],
         user_message="",
         history=[],
         stage_directive="",
