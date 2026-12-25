@@ -28,6 +28,17 @@ Through a **2-step handshake** configured on your Twilio phone number:
 | **Twilio Agent Connect (TAC)** | Higher-level SDK (`TACServer`) + hosted **Conversation Memory** + multi-channel glue (Voice, SMS, WhatsApp) | Minimal config/hooks (~100 lines) wired to providers like OpenAI `gpt-live-1`, AWS, GCP, or Azure | Fastest managed setup, less control over custom backend plumbing |
 | **Media Streams** | **Raw audio bytes** over WebSocket | Full audio bridge (e.g., to native speech-to-speech models like OpenAI Realtime) | Low-level speech-to-speech pipelines |
 
+#### Q2c: Do we use a speech-to-speech "Live" LLM, or a standard streaming text LLM — and what about STT/TTS latency?
+- **Standard fast-streaming text LLM (NOT a speech-to-speech Live model):** Because Twilio Conversation Relay handles STT and TTS, our FastAPI server receives **plain text JSON** (`{"type": "prompt", "voicePrompt": "..."}`) — never audio files — and streams text tokens back from a fast text LLM (`gemini-2.5-flash` or `gpt-4.1-mini`).
+- **Realistic end-to-end latency:** Streaming Deepgram STT (~200ms) + Gemini Flash TTFT (~300–500ms) + streaming ElevenLabs TTS (~200–300ms) totals **~0.8s–1.3s** per turn — natural for phone calls (vs. ~0.4–0.6s for raw speech-to-speech like OpenAI Realtime), while giving us full LangGraph guardrails, easy tool gating, model portability, and lower cost.
+
+#### Q2d: How do we control Sarah's voice warmth, detect when the caller stops speaking, and handle interruptions?
+- **Voice warmth & tone (two layers):**
+  1. **Voice sound:** Configured directly in our FastAPI `/twiml` XML via `<ConversationRelay ttsProvider="ElevenLabs" voice="..." />` *(in code, not Twilio Studio)*.
+  2. **Conversational style:** Controlled by our LLM prompt (short empathetic sentences, natural punctuation, no robotic tool narration).
+- **End-of-speech detection (turn-taking):** Handled automatically by **Twilio Conversation Relay** (Deepgram voice activity detection detects when the caller pauses and sends a finalized `prompt` JSON message to FastAPI).
+- **Mid-sentence interruptions (barge-in):** With `interruptible="true"`, if the caller speaks while Sarah is talking, Twilio **immediately cuts off TTS audio** and sends `{"type": "interrupt", "utteranceUntilInterrupt": "..."}` over the WebSocket. FastAPI immediately cancels the running LLM stream task and truncates assistant history to `utteranceUntilInterrupt` so Sarah knows exactly where she was cut off.
+
 #### Q3: How does texting a photo via MMS mid-call connect to the live voice call?
 Our FastAPI process hosts both `WSS /ws` (voice) and `POST /mms` (Twilio Messaging webhook) and maintains an `ActiveCallRegistry` keyed by normalized caller phone number (`E.164`). When the caller texts a photo to the same hotline number (`+1 507 690 6958`), `/mms` matches `From` to the active call, immediately pushes a spoken filler (*"Got your photo — give me just a second to take a look"*) to prevent dead air, downloads the photo using Twilio credentials, runs observable-only vision analysis (`GR-03`), attaches it to the claim, updates the Live Dashboard, and lets Sarah describe what she sees aloud.
 
