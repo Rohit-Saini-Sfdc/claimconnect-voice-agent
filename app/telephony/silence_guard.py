@@ -12,17 +12,32 @@ SILENCE_GOODBYE_TEXT = (
 WRAPUP_GOODBYE_TEXT = "Thanks for calling ClaimConnect A I. Take care and have a great day!"
 
 
+def estimate_tts_playback_sec(
+    text: str,
+    chars_per_sec: float = 13.0,
+    buffer_sec: float = 1.5,
+) -> float:
+    """Estimate how long Twilio TTS takes to speak `text` before caller silence starts."""
+    cleaned = text.strip()
+    if not cleaned or chars_per_sec <= 0:
+        return 0.0
+    return (len(cleaned) / chars_per_sec) + buffer_sec
+
+
 class SilenceGuard:
-    """Monitors caller inactivity without ever repeating the previous question in a loop."""
+    """Monitors caller inactivity after TTS finishes without ever repeating questions."""
 
     def __init__(
         self,
         send_text: Callable[[str], Awaitable[None]],
         send_end: Callable[[], Awaitable[None]],
-        checkin_1_sec: float = 12.0,
-        checkin_2_sec: float = 12.0,
-        final_sec: float = 8.0,
-        wrapup_sec: float = 8.0,
+        checkin_1_sec: float = 15.0,
+        checkin_2_sec: float = 15.0,
+        final_sec: float = 10.0,
+        wrapup_sec: float = 10.0,
+        playback_chars_per_sec: float = 13.0,
+        playback_buffer_sec: float = 1.5,
+        on_checkin: Callable[[str], None] | None = None,
     ) -> None:
         self._send_text = send_text
         self._send_end = send_end
@@ -30,38 +45,56 @@ class SilenceGuard:
         self._checkin_2_sec = checkin_2_sec
         self._final_sec = final_sec
         self._wrapup_sec = wrapup_sec
+        self._playback_chars_per_sec = playback_chars_per_sec
+        self._playback_buffer_sec = playback_buffer_sec
+        self._on_checkin = on_checkin
         self._task: asyncio.Task | None = None
+
+    def _tts_delay(self, spoken_text: str) -> float:
+        return estimate_tts_playback_sec(
+            spoken_text,
+            chars_per_sec=self._playback_chars_per_sec,
+            buffer_sec=self._playback_buffer_sec,
+        )
 
     def cancel(self) -> None:
         if self._task and not self._task.done():
             self._task.cancel()
         self._task = None
 
-    def arm(self, wrapup: bool = False) -> None:
-        """Start waiting for caller input after Sarah finishes speaking."""
+    def arm(self, wrapup: bool = False, spoken_text: str = "") -> None:
+        """Start waiting for caller input after estimated TTS playback completes."""
         self.cancel()
+        initial_playback_delay = self._tts_delay(spoken_text)
         self._task = asyncio.create_task(
-            self._run_wrapup() if wrapup else self._run_normal()
+            self._run_wrapup(initial_playback_delay)
+            if wrapup
+            else self._run_normal(initial_playback_delay)
         )
 
-    async def _run_normal(self) -> None:
+    async def _emit_checkin(self, text: str) -> None:
+        if self._on_checkin:
+            self._on_checkin(text)
+        await self._send_text(text)
+
+    async def _run_normal(self, initial_playback_delay: float) -> None:
         try:
-            await asyncio.sleep(self._checkin_1_sec)
-            await self._send_text(CHECKIN_1_TEXT)
+            await asyncio.sleep(initial_playback_delay + self._checkin_1_sec)
+            await self._emit_checkin(CHECKIN_1_TEXT)
 
-            await asyncio.sleep(self._checkin_2_sec)
-            await self._send_text(CHECKIN_2_TEXT)
+            await asyncio.sleep(self._tts_delay(CHECKIN_1_TEXT) + self._checkin_2_sec)
+            await self._emit_checkin(CHECKIN_2_TEXT)
 
-            await asyncio.sleep(self._final_sec)
-            await self._send_text(SILENCE_GOODBYE_TEXT)
+            await asyncio.sleep(self._tts_delay(CHECKIN_2_TEXT) + self._final_sec)
+            await self._emit_checkin(SILENCE_GOODBYE_TEXT)
             await self._send_end()
         except asyncio.CancelledError:
             return
 
-    async def _run_wrapup(self) -> None:
+    async def _run_wrapup(self, initial_playback_delay: float) -> None:
         try:
-            await asyncio.sleep(self._wrapup_sec)
-            await self._send_text(WRAPUP_GOODBYE_TEXT)
+            await asyncio.sleep(initial_playback_delay + self._wrapup_sec)
+            await self._emit_checkin(WRAPUP_GOODBYE_TEXT)
             await self._send_end()
         except asyncio.CancelledError:
             return

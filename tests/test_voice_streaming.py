@@ -1,19 +1,21 @@
-"""Tests for Step 4.3: streaming Sarah, barge-in cancellation, silence guard, and LLM factory."""
+"""Tests for Step 4.3: streaming Sarah, hedged retries, prompt coalescing, and playback-aware silence guard."""
 
 import asyncio
 from collections.abc import AsyncIterator
+import time
 import pytest
 from fastapi.testclient import TestClient
 
 from app.agent.llm_factory import build_voice_llm
 from app.agent.prompts import END_CALL_MARKER
 from app.config import Settings
-from app.main import app
+from app.main import _append_user_message, _compute_debounce_sec, app
 from app.telephony.silence_guard import (
     CHECKIN_1_TEXT,
     CHECKIN_2_TEXT,
     SILENCE_GOODBYE_TEXT,
     SilenceGuard,
+    estimate_tts_playback_sec,
 )
 
 
@@ -30,7 +32,7 @@ class FakeStreamingLLM:
         messages: list[dict[str, str]],
         system_prompt: str,
     ) -> AsyncIterator[str]:
-        self.seen_histories.append(list(messages))
+        self.seen_histories.append([dict(m) for m in messages])
         chunks = self._replies.pop(0) if self._replies else ["Okay."]
         for chunk in chunks:
             if self._delay_sec:
@@ -53,7 +55,10 @@ def _test_settings(**overrides) -> Settings:
         silence_checkin_2_sec=60.0,
         silence_final_sec=60.0,
         wrapup_silence_sec=60.0,
-        llm_first_token_timeout_sec=3.5,
+        llm_hedge_delay_sec=2.5,
+        llm_first_token_timeout_sec=8.0,
+        prompt_debounce_sec=0.0,
+        prompt_fragment_debounce_sec=0.0,
     )
     defaults.update(overrides)
     return Settings(**defaults)
@@ -80,6 +85,7 @@ def test_health_and_twiml():
     assert "application/xml" in twiml.headers["content-type"]
     assert 'url="wss://demo.trycloudflare.com/ws"' in twiml.text
     assert 'interruptible="true"' in twiml.text
+    assert 'interruptSensitivity="medium"' in twiml.text
 
 
 def test_streaming_tokens_and_clean_end_call_marker():
@@ -107,7 +113,6 @@ def test_streaming_tokens_and_clean_end_call_marker():
         assert "is anyone hurt?" in full_text
         assert END_CALL_MARKER not in full_text
 
-        # Second turn triggers [[END_CALL]] -> stripped from TTS + sends {"type": "end"}
         ws.send_json({"type": "prompt", "voicePrompt": "No, goodbye."})
         second = []
         while True:
@@ -154,9 +159,13 @@ def test_interrupt_truncates_history_to_what_caller_heard():
     assert second_history[-1] == {"role": "user", "content": "Nobody is hurt."}
 
 
-def test_silence_guard_anti_loop_and_disconnect():
+def test_silence_guard_waits_for_tts_playback_and_records_checkins():
+    assert estimate_tts_playback_sec("") == 0.0
+    assert estimate_tts_playback_sec("x" * 130, chars_per_sec=13.0, buffer_sec=1.5) == pytest.approx(11.5)
+
     async def run():
         events: list[str] = []
+        recorded: list[str] = []
 
         async def send_text(text: str) -> None:
             events.append(f"text:{text}")
@@ -170,18 +179,64 @@ def test_silence_guard_anti_loop_and_disconnect():
             checkin_1_sec=0.02,
             checkin_2_sec=0.02,
             final_sec=0.02,
+            playback_chars_per_sec=1000.0,
+            playback_buffer_sec=0.04,
+            on_checkin=recorded.append,
         )
-        guard.arm(wrapup=False)
-        await asyncio.sleep(0.12)
-        return events
+        t0 = time.perf_counter()
+        guard.arm(wrapup=False, spoken_text="A" * 50)
+        # Before playback buffer (0.09s) + checkin_1 (0.02s), nothing should have fired.
+        await asyncio.sleep(0.05)
+        early_count = len(events)
+        await asyncio.sleep(0.30)
+        elapsed = time.perf_counter() - t0
+        return early_count, events, recorded, elapsed
 
-    events = asyncio.run(run())
+    early_count, events, recorded, elapsed = asyncio.run(run())
+    assert early_count == 0
+    assert elapsed >= 0.20
     assert events == [
         f"text:{CHECKIN_1_TEXT}",
         f"text:{CHECKIN_2_TEXT}",
         f"text:{SILENCE_GOODBYE_TEXT}",
         "end",
     ]
+    assert recorded == [CHECKIN_1_TEXT, CHECKIN_2_TEXT, SILENCE_GOODBYE_TEXT]
+
+
+def test_silence_checkin_is_added_to_llm_history():
+    """When caller replies 'Yeah, I'm here.' after a check-in, LLM sees the check-in in history."""
+    fake = FakeStreamingLLM([["Great, go ahead whenever you're ready."]])
+    app.state.settings_override = _test_settings(
+        silence_checkin_1_sec=0.03,
+        silence_checkin_2_sec=5.0,
+        silence_final_sec=5.0,
+    )
+    app.state.llm_override = fake
+    client = TestClient(app)
+
+    # Patch SilenceGuard playback delay to 0 in this test via short welcome + tiny wait
+    from app.telephony import silence_guard as sg_mod
+
+    orig_fn = sg_mod.estimate_tts_playback_sec
+    sg_mod.estimate_tts_playback_sec = lambda *a, **kw: 0.0
+    try:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "setup", "callSid": "CA-CHK-HIST"})
+            checkin = ws.receive_json()
+            assert checkin["token"] == CHECKIN_1_TEXT
+
+            ws.send_json({"type": "prompt", "voicePrompt": "Yeah. I'm here."})
+            while True:
+                msg = ws.receive_json()
+                if msg["type"] == "text" and msg["last"] is True:
+                    break
+    finally:
+        sg_mod.estimate_tts_playback_sec = orig_fn
+
+    seen = fake.seen_histories[0]
+    assert seen[-2] == {"role": "assistant", "content": CHECKIN_1_TEXT}
+    assert seen[-1] == {"role": "user", "content": "Yeah. I'm here."}
 
 
 def test_silence_guard_cancels_when_caller_speaks():
@@ -200,6 +255,7 @@ def test_silence_guard_cancels_when_caller_speaks():
             checkin_1_sec=0.05,
             checkin_2_sec=0.05,
             final_sec=0.05,
+            playback_chars_per_sec=0.0,
         )
         guard.arm(wrapup=False)
         await asyncio.sleep(0.01)
@@ -239,7 +295,6 @@ def test_end_call_blocked_when_reply_ends_with_question():
                 break
         assert not any(m["type"] == "end" for m in msgs)
 
-        # Follow-up "No" actually ends the call cleanly.
         ws.send_json({"type": "prompt", "voicePrompt": "No, thanks."})
         final = []
         while True:
@@ -250,31 +305,58 @@ def test_end_call_blocked_when_reply_ends_with_question():
         assert final[-1] == {"type": "end"}
 
 
-def test_ttft_timeout_speaks_filler_and_retries_once():
-    class StallOnceLLM:
+def test_silent_hedged_retry_beats_stalled_primary_without_filler():
+    class StallPrimaryFastHedgeLLM:
         provider = "fake"
-        model = "fake-stall"
+        model = "fake-hedge"
         calls = 0
 
         async def stream_reply(self, messages, system_prompt):
             self.calls += 1
-            if self.calls == 1:
-                await asyncio.sleep(0.2)
-                yield "too late"
+            call_num = self.calls
+            if call_num == 1:
+                await asyncio.sleep(0.5)
+                yield "too slow"
             else:
+                await asyncio.sleep(0.01)
                 yield "First, is anyone hurt?"
 
-    llm = StallOnceLLM()
-    app.state.settings_override = _test_settings(llm_first_token_timeout_sec=0.04)
+    llm = StallPrimaryFastHedgeLLM()
+    app.state.settings_override = _test_settings(
+        llm_hedge_delay_sec=0.04,
+        llm_first_token_timeout_sec=0.4,
+    )
     app.state.llm_override = llm
     client = TestClient(app)
 
     with client.websocket_connect("/ws") as ws:
-        ws.send_json({"type": "setup", "callSid": "CA-STALL-1"})
+        ws.send_json({"type": "setup", "callSid": "CA-HEDGE-1"})
         ws.send_json({"type": "prompt", "voicePrompt": "A new accident."})
-        filler = ws.receive_json()
-        assert filler["type"] == "text"
-        assert "One moment" in filler["token"]
+        parts = []
+        while True:
+            msg = ws.receive_json()
+            parts.append(msg["token"])
+            if msg["last"] is True:
+                break
+        combined = "".join(parts)
+        assert "is anyone hurt?" in combined
+        assert "One moment" not in combined
+        assert llm.calls == 2
+
+
+def test_prompt_coalescing_merges_split_utterances_into_one_llm_call():
+    fake = FakeStreamingLLM([["I'm sorry someone rear-ended your car. Is anyone hurt?"]])
+    app.state.settings_override = _test_settings(
+        prompt_debounce_sec=0.06,
+        prompt_fragment_debounce_sec=0.10,
+    )
+    app.state.llm_override = fake
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "setup", "callSid": "CA-COAL-1"})
+        ws.send_json({"type": "prompt", "voicePrompt": "A person hit my car."})
+        ws.send_json({"type": "prompt", "voicePrompt": "From the back."})
 
         parts = []
         while True:
@@ -282,8 +364,28 @@ def test_ttft_timeout_speaks_filler_and_retries_once():
             parts.append(msg["token"])
             if msg["last"] is True:
                 break
-        assert "is anyone hurt?" in "".join(parts)
-        assert llm.calls == 2
+
+    assert len(fake.seen_histories) == 1
+    assert fake.seen_histories[0][-1] == {
+        "role": "user",
+        "content": "A person hit my car. From the back.",
+    }
+
+
+def test_fragment_debounce_and_consecutive_user_turn_merging():
+    settings = _test_settings(prompt_debounce_sec=0.6, prompt_fragment_debounce_sec=1.0)
+    assert _compute_debounce_sec("If I", settings) == 1.0
+    assert _compute_debounce_sec("A person", settings) == 1.0
+    assert _compute_debounce_sec("No.", settings) == 0.6
+    assert _compute_debounce_sec("Yes", settings) == 0.6
+
+    hist = [{"role": "assistant", "content": "Hi"}]
+    _append_user_message(hist, "A person")
+    _append_user_message(hist, "hit my car.")
+    assert hist == [
+        {"role": "assistant", "content": "Hi"},
+        {"role": "user", "content": "A person hit my car."},
+    ]
 
 
 def test_checkin_hello_does_not_cancel_inflight_generation():

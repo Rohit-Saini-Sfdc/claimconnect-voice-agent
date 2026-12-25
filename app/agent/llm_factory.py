@@ -38,19 +38,33 @@ class GeminiVoiceClient:
     ) -> AsyncIterator[str]:
         from google.genai import types
 
+        # Merge consecutive same-role messages so cancelled turns never break alternation.
+        merged: list[tuple[str, str]] = []
+        for m in messages:
+            text = (m.get("content") or "").strip()
+            if not text:
+                continue
+            role = "model" if m["role"] == "assistant" else "user"
+            if merged and merged[-1][0] == role:
+                merged[-1] = (role, f"{merged[-1][1]} {text}")
+            else:
+                merged.append((role, text))
+
         contents = [
             types.Content(
-                role="model" if m["role"] == "assistant" else "user",
-                parts=[types.Part.from_text(text=m["content"])],
+                role=role,
+                parts=[types.Part.from_text(text=text)],
             )
-            for m in messages
-            if m.get("content")
+            for role, text in merged
         ]
 
         config_kwargs: dict = {
             "system_instruction": system_prompt,
             "temperature": 0.4,
-            "max_output_tokens": 220,
+            "max_output_tokens": 160,
+            "automatic_function_calling": types.AutomaticFunctionCallingConfig(
+                disable=True
+            ),
         }
         if "flash-lite" in self.model:
             config_kwargs["thinking_config"] = types.ThinkingConfig(

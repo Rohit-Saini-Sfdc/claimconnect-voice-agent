@@ -23,7 +23,10 @@ class Settings:
     silence_checkin_2_sec: float
     silence_final_sec: float
     wrapup_silence_sec: float
+    llm_hedge_delay_sec: float
     llm_first_token_timeout_sec: float
+    prompt_debounce_sec: float
+    prompt_fragment_debounce_sec: float
 
 
 def load_settings() -> Settings:
@@ -38,9 +41,12 @@ def load_settings() -> Settings:
         public_domain=os.getenv("PUBLIC_DOMAIN", "").strip(),
         tts_provider=os.getenv("TTS_PROVIDER", "").strip(),
         tts_voice=os.getenv("TTS_VOICE", "").strip(),
-        silence_checkin_1_sec=float(os.getenv("SILENCE_CHECKIN_1_SEC", "12")),
-        silence_checkin_2_sec=float(os.getenv("SILENCE_CHECKIN_2_SEC", "12")),
-        silence_final_sec=float(os.getenv("SILENCE_FINAL_SEC", "8")),
-        wrapup_silence_sec=float(os.getenv("WRAPUP_SILENCE_SEC", "8")),
-        llm_first_token_timeout_sec=float(os.getenv("LLM_FIRST_TOKEN_TIMEOUT_SEC", "3.5")),
+        silence_checkin_1_sec=float(os.getenv("SILENCE_CHECKIN_1_SEC", "15")),
+        silence_checkin_2_sec=float(os.getenv("SILENCE_CHECKIN_2_SEC", "15")),
+        silence_final_sec=float(os.getenv("SILENCE_FINAL_SEC", "10")),
+        wrapup_silence_sec=float(os.getenv("WRAPUP_SILENCE_SEC", "10")),
+        llm_hedge_delay_sec=float(os.getenv("LLM_HEDGE_DELAY_SEC", "2.5")),
+        llm_first_token_timeout_sec=float(os.getenv("LLM_FIRST_TOKEN_TIMEOUT_SEC", "8.0")),
+        prompt_debounce_sec=float(os.getenv("PROMPT_DEBOUNCE_SEC", "0.6")),
+        prompt_fragment_debounce_sec=float(os.getenv("PROMPT_FRAGMENT_DEBOUNCE_SEC", "1.0")),
     )
