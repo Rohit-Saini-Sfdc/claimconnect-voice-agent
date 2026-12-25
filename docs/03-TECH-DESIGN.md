@@ -250,19 +250,68 @@ sequenceDiagram
 
 ## 4. LangGraph Architecture & Deterministic Guardrail Enforcement (`app/agent/graph.py`)
 
+### 4.1 The 4-Node LangGraph Execution Loop (Runs on Every Caller Turn)
+
 ```mermaid
-flowchart TD
-    Start(["START (Incoming Caller Turn)"]) --> Router["1. guardrail_router\nDeterministic Python Policy & Stage Router\n- GR-01 injury/911 detection (sticky)\n- Intent classification & safety clearance\n- GR-02 3-attempt auth lockout check\n- POLICY_LOAD: SQL lookup / FR-05 auto-provision / FR-17 role check\n- Auto-advance: Draft -> Duplicate Check (FR-14) -> SHA-256 Digest (GR-04)"]
+flowchart LR
+    Start(["START"]) --> Router["1. guardrail_router\n(Check safety, auth, stage)"]
+    Router -->|"Hard stop (911 / lockout)"| Finalize["4. finalize_node\n(GR-03 check & end token)"]
+    Router -->|"Normal turn"| Agent["2. agent_node\n(Ask LLM + allowed tools)"]
+    Agent -->|"Tool requested"| Tools["3. tool_gate\n(Run DB / Verify / RAG)"]
+    Tools -->|"State updated"| Router
+    Agent -->|"Spoken reply"| Finalize
+    Finalize --> Done(["END"])
+```
 
-    Router -->|"forced_reply set\n(SAFETY_ESCALATION /\nAUTH_FAILED_CALLBACK /\nNOT_AUTHORIZED_CALLBACK)"| Finalize["4. finalize_node\n- GR-03 output guard (blocks fault/cost claims)\n- Strips [[END_CALL]] marker\n- Blocks hang-up if reply ends with '?'"]
+- **How to read it:** Every time the caller finishes speaking, Python checks rules first (`1`). If safe, the LLM runs (`2`). If the LLM needs data or wants to save something, it calls a gated tool (`3`), which updates state and loops back to (`1`) so Sarah speaks with fresh facts. Finally (`4`) verifies compliance and streams the reply to Twilio.
 
-    Router -->|"valid active stage"| Agent["2. agent_node\n- Filters allowed_tools_for_state(state)\n  (Unverified: ONLY verify tools;\n   Post-tool round: speak-only anti-loop)\n- Model-agnostic stream_turn() + 2.5s silent hedge\n- Streams spoken chunks live to Twilio WS"]
+### 4.2 Call Stage State Transition Diagram (All 18 Stages in `app/agent/state.py`)
 
-    Agent -->|"pending_tool_calls\n(tool_round < 3)"| ToolGate["3. tool_gate (tool_registry.py)\n- Re-enforces GR-01 / GR-02 / FR-17 in Python\n- Executes SQL / Verify / RAG / Digest / Submit\n- Logs GuardrailAuditEvent & updates ClaimAgentState"]
+```mermaid
+stateDiagram-v2
+    [*] --> GREETING_AND_INTENT
 
-    ToolGate -->|"state updated\n(tool_round + 1)"| Router
-    Agent -->|"spoken reply ready"| Finalize
-    Finalize --> Done(["END (Reply + Optional Twilio end)"])
+    GREETING_AND_INTENT --> SAFETY_TRIAGE: New accident
+    GREETING_AND_INTENT --> IDENTITY_VERIFICATION: Existing claim or policy Q&A
+
+    SAFETY_TRIAGE --> SAFETY_ESCALATION: Injury or danger (GR-01)
+    SAFETY_TRIAGE --> IDENTITY_VERIFICATION: Everyone safe
+
+    IDENTITY_VERIFICATION --> AUTH_FAILED_CALLBACK: 3 wrong codes (GR-02)
+    IDENTITY_VERIFICATION --> POLICY_LOAD: OTP or PIN verified
+
+    POLICY_LOAD --> NOT_AUTHORIZED_CALLBACK: Role cannot manage claims (FR-17)
+    POLICY_LOAD --> CLAIM_STATUS_LOOKUP: Existing claim intent
+    POLICY_LOAD --> DRAFT_RESUME_PROMPT: Open draft found (J6)
+    POLICY_LOAD --> VEHICLE_SELECTION: 2+ active vehicles (FR-15)
+    POLICY_LOAD --> INCIDENT_INTAKE: 1 active vehicle
+
+    DRAFT_RESUME_PROMPT --> VEHICLE_SELECTION: Start fresh
+    DRAFT_RESUME_PROMPT --> INCIDENT_INTAKE: Resume draft
+
+    VEHICLE_SELECTION --> INCIDENT_INTAKE: Active vehicle selected
+
+    INCIDENT_INTAKE --> POLICY_QA: Policy or deductible question (GR-05)
+    POLICY_QA --> INCIDENT_INTAKE: Answer given, resume intake
+    INCIDENT_INTAKE --> EVIDENCE_COLLECTION: All accident details collected
+
+    EVIDENCE_COLLECTION --> DUPLICATE_CHECK: Photo attached or skipped
+
+    DUPLICATE_CHECK --> DUPLICATE_CONFIRM: Matching claim found (FR-14)
+    DUPLICATE_CHECK --> CONFIRMATION_READBACK: No duplicate found
+
+    DUPLICATE_CONFIRM --> WRAP_UP: Same accident
+    DUPLICATE_CONFIRM --> CONFIRMATION_READBACK: Separate accident
+
+    CONFIRMATION_READBACK --> INCIDENT_INTAKE: Caller edits detail (invalidates digest)
+    CONFIRMATION_READBACK --> CLAIM_SUBMIT: Explicit YES (GR-04)
+
+    CLAIM_SUBMIT --> WRAP_UP: CLM-XXXX created
+    CLAIM_STATUS_LOOKUP --> WRAP_UP: Live status read
+    SAFETY_ESCALATION --> [*]
+    AUTH_FAILED_CALLBACK --> [*]
+    NOT_AUTHORIZED_CALLBACK --> [*]
+    WRAP_UP --> [*]: Goodbye or 10s silence
 ```
 
 ### How Each Guardrail Is Enforced in Code (Zero Prompt-Only Trust)
