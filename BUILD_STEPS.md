@@ -16,7 +16,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 | Step 1 | Enroll in Hackathon & Set Up Twilio Account | Done | 2026-12-24 |
 | Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Number Ready (Promo Pending Jan 5) | 2026-12-24 |
 | Step 3 | Requirements, Specs & Technical Design (FRD → Specs → Tech Design) | Complete — Ready for Final Review | 2026-12-24 |
-| Step 4 | Incremental Build & Local End-to-End Call Testing | In Progress (Step 4.1 Echo Server Ready) | 2026-12-24 |
+| Step 4 | Incremental Build & Local End-to-End Call Testing | In Progress (Step 4.3 Streaming Sarah Live) | 2026-12-24 |
 | Step 5 | Deployment, Observability & Evals | Pending | — |
 | Step 6 | Demo Video & Devpost Submission | Pending | — |
 
@@ -88,6 +88,10 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
   - Added `.gitignore`, MIT `LICENSE`, minimal `requirements.txt`, `.env.example`, `app/main.py` (`/health`, `/twiml`, `/ws` Conversation Relay echo + DTMF + `"goodbye"` auto-disconnect), and `tests/test_step4_1.py` (3/3 passing).
   - Running locally on port `8765` behind a Cloudflare quick tunnel to verify real PSTN phone call connectivity before adding Gemini, LangGraph, or Postgres.
 - [x] **4.2 — Live Phone Call Test (Verified Dec 24, 2026):** Dialed `+1 507 690 6958`, passed trial prompt, heard Sarah's `welcomeGreeting`, spoke live, verified Conversation Relay WebSocket STT → FastAPI → TTS round-trip echo! Documented exact 8-step live call lifecycle in [docs/FAQS.md](./docs/FAQS.md).
+- [x] **4.3 — Live Streaming Sarah + Barge-In + Anti-Loop Silence Guard:**
+  - Benchmarked Gemini streaming TTFT live (`gemini-3.1-flash-lite` `minimal` = **348ms warm TTFT**, `gemini-3.5-flash-lite` = 510ms, `gemini-4-hydrogen` `budget=0` = 1,541ms) — chose `gemini-3.1-flash-lite` default for sub-second voice turns while reserving `gemini-4-hydrogen` for MMS vision.
+  - Added `app/config.py`, `app/agent/prompts.py`, `app/agent/llm_factory.py` (Gemini default, OpenAI/Claude swap), `app/telephony/silence_guard.py`, upgraded `app/main.py` for token streaming, `interrupt` cancellation, and `[[END_CALL]]` clean hang-up, plus offline pytest suite (`tests/test_voice_streaming.py`).
+- [ ] **4.4 — Live AI Phone Call QA:** Redial `+1 507 690 6958` and test natural conversation, safety-first question, mid-sentence interruption, silence check-in, and clean goodbye hang-up.
 
 ---
 

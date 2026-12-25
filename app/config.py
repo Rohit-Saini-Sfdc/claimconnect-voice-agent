@@ -1,0 +1,44 @@
+"""Application configuration loaded from environment / .env."""
+
+from dataclasses import dataclass
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+@dataclass(frozen=True)
+class Settings:
+    llm_provider: str
+    voice_model: str
+    gemini_thinking_level: str
+    gemini_api_key: str
+    openai_api_key: str
+    anthropic_api_key: str
+    public_domain: str
+    tts_provider: str
+    tts_voice: str
+    silence_checkin_1_sec: float
+    silence_checkin_2_sec: float
+    silence_final_sec: float
+    wrapup_silence_sec: float
+
+
+def load_settings() -> Settings:
+    load_dotenv(override=False)
+    return Settings(
+        llm_provider=os.getenv("LLM_PROVIDER", "gemini").strip().lower(),
+        voice_model=os.getenv("VOICE_MODEL", "gemini-3.1-flash-lite").strip(),
+        gemini_thinking_level=os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip().lower(),
+        gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+        openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
+        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
+        public_domain=os.getenv("PUBLIC_DOMAIN", "").strip(),
+        tts_provider=os.getenv("TTS_PROVIDER", "").strip(),
+        tts_voice=os.getenv("TTS_VOICE", "").strip(),
+        silence_checkin_1_sec=float(os.getenv("SILENCE_CHECKIN_1_SEC", "12")),
+        silence_checkin_2_sec=float(os.getenv("SILENCE_CHECKIN_2_SEC", "12")),
+        silence_final_sec=float(os.getenv("SILENCE_FINAL_SEC", "8")),
+        wrapup_silence_sec=float(os.getenv("WRAPUP_SILENCE_SEC", "8")),
+    )

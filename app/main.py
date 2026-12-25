@@ -1,60 +1,96 @@
-"""Step 4.1 — Minimal Twilio Conversation Relay 'Hello World' Echo Server."""
+"""Step 4.3 — ClaimConnect Voice Agent: Live Streaming Sarah over Twilio Conversation Relay."""
 
+import asyncio
+from html import escape
 import json
 import logging
-import os
-from html import escape
+import time
 
-from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 
-load_dotenv()
+from app.agent.llm_factory import VoiceLLMClient, build_voice_llm
+from app.agent.prompts import END_CALL_MARKER, SARAH_SYSTEM_PROMPT, WELCOME_GREETING
+from app.config import Settings, load_settings
+from app.telephony.silence_guard import SilenceGuard
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
 )
-logger = logging.getLogger("claimconnect.step4_1")
+logger = logging.getLogger("claimconnect.voice")
 
-app = FastAPI(title="ClaimConnect Voice Agent", version="0.1.0-step4.1")
-
-WELCOME_GREETING = (
-    "Hi, this is Sarah with ClaimConnect A I. "
-    "Your live phone connection is working! Say anything and I will repeat it back."
-)
+app = FastAPI(title="ClaimConnect Voice Agent", version="0.2.0-step4.3")
 
 
-def _public_ws_url(request: Request) -> str:
-    domain = os.getenv("PUBLIC_DOMAIN", "").strip()
+def _get_settings() -> Settings:
+    override = getattr(app.state, "settings_override", None)
+    return override if override is not None else load_settings()
+
+
+def _get_llm(settings: Settings) -> VoiceLLMClient:
+    override = getattr(app.state, "llm_override", None)
+    if override is not None:
+        return override
+    cached = getattr(app.state, "llm_client", None)
+    if cached is None:
+        cached = build_voice_llm(settings)
+        app.state.llm_client = cached
+    return cached
+
+
+def _public_ws_url(request: Request, settings: Settings) -> str:
+    domain = settings.public_domain
     if domain:
         domain = domain.replace("https://", "").replace("http://", "").rstrip("/")
     else:
         domain = (
             request.headers.get("x-forwarded-host")
             or request.headers.get("host")
-            or "localhost:8000"
+            or "localhost:8765"
         )
     return f"wss://{domain}/ws"
 
 
+def _strip_end_marker(text: str) -> tuple[str, bool]:
+    if END_CALL_MARKER in text:
+        return text.replace(END_CALL_MARKER, "").strip(), True
+    return text, False
+
+
 @app.get("/health")
 async def health():
-    return {"status": "ok", "step": "4.1-conversation-relay-echo"}
+    settings = _get_settings()
+    return {
+        "status": "ok",
+        "step": "4.3-streaming-sarah",
+        "provider": settings.llm_provider,
+        "model": settings.voice_model,
+    }
 
 
 @app.post("/twiml")
 @app.get("/twiml")
 async def twiml(request: Request):
-    ws_url = _public_ws_url(request)
+    settings = _get_settings()
+    ws_url = _public_ws_url(request, settings)
+    attrs = [
+        f'url="{escape(ws_url)}"',
+        f'welcomeGreeting="{escape(WELCOME_GREETING)}"',
+        'dtmfDetection="true"',
+        'interruptible="true"',
+    ]
+    if settings.tts_provider:
+        attrs.append(f'ttsProvider="{escape(settings.tts_provider)}"')
+    if settings.tts_voice:
+        attrs.append(f'voice="{escape(settings.tts_voice)}"')
+
     logger.info("Serving TwiML -> %s", ws_url)
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         "<Response>\n"
         "  <Connect>\n"
-        f'    <ConversationRelay url="{escape(ws_url)}" '
-        f'welcomeGreeting="{escape(WELCOME_GREETING)}" '
-        'dtmfDetection="true" interruptible="true" />\n'
+        f'    <ConversationRelay {" ".join(attrs)} />\n'
         "  </Connect>\n"
         "</Response>"
     )
@@ -64,7 +100,105 @@ async def twiml(request: Request):
 @app.websocket("/ws")
 async def conversation_relay_ws(ws: WebSocket):
     await ws.accept()
+    settings = _get_settings()
+    llm = _get_llm(settings)
+
     call_sid = "unknown"
+    history: list[dict[str, str]] = [
+        {"role": "assistant", "content": WELCOME_GREETING}
+    ]
+    active_task: asyncio.Task | None = None
+    send_lock = asyncio.Lock()
+
+    async def send_json_safe(payload: dict) -> None:
+        async with send_lock:
+            await ws.send_text(json.dumps(payload))
+
+    async def send_whole_text(text: str) -> None:
+        await send_json_safe({"type": "text", "token": text, "last": True})
+
+    async def send_end() -> None:
+        await send_json_safe({"type": "end"})
+
+    silence_guard = SilenceGuard(
+        send_text=send_whole_text,
+        send_end=send_end,
+        checkin_1_sec=settings.silence_checkin_1_sec,
+        checkin_2_sec=settings.silence_checkin_2_sec,
+        final_sec=settings.silence_final_sec,
+        wrapup_sec=settings.wrapup_silence_sec,
+    )
+
+    def cancel_active_turn() -> None:
+        nonlocal active_task
+        if active_task and not active_task.done():
+            active_task.cancel()
+        active_task = None
+
+    async def run_streaming_turn(user_text: str) -> None:
+        history.append({"role": "user", "content": user_text})
+        t0 = time.perf_counter()
+        first_token_ms: float | None = None
+        marker_len = len(END_CALL_MARKER)
+        buffer = ""
+        spoken_parts: list[str] = []
+        should_end = False
+
+        try:
+            async for chunk in llm.stream_reply(list(history), SARAH_SYSTEM_PROMPT):
+                if first_token_ms is None:
+                    first_token_ms = (time.perf_counter() - t0) * 1000
+                buffer += chunk
+
+                # Hold back up to marker_len chars so [[END_CALL]] is never sent to TTS.
+                if len(buffer) > marker_len:
+                    emit = buffer[:-marker_len]
+                    buffer = buffer[-marker_len:]
+                    if emit:
+                        spoken_parts.append(emit)
+                        await send_json_safe(
+                            {"type": "text", "token": emit, "last": False}
+                        )
+
+            tail, should_end = _strip_end_marker(buffer)
+            if tail:
+                spoken_parts.append(tail)
+            await send_json_safe({"type": "text", "token": tail, "last": True})
+
+            full_reply = "".join(spoken_parts).strip()
+            if full_reply:
+                history.append({"role": "assistant", "content": full_reply})
+
+            total_ms = (time.perf_counter() - t0) * 1000
+            logger.info(
+                "Sarah replied | callSid=%s | model=%s | ttft=%.0fms | total=%.0fms | end=%s | text=%r",
+                call_sid,
+                llm.model,
+                first_token_ms or total_ms,
+                total_ms,
+                should_end,
+                full_reply,
+            )
+
+            if should_end:
+                silence_guard.cancel()
+                await send_end()
+            else:
+                silence_guard.arm(wrapup=False)
+
+        except asyncio.CancelledError:
+            partial = "".join(spoken_parts).strip()
+            if partial:
+                history.append({"role": "assistant", "content": partial})
+            logger.info("Streaming turn cancelled (barge-in) | callSid=%s", call_sid)
+            raise
+        except Exception as exc:
+            logger.exception("LLM turn failed | callSid=%s | err=%s", call_sid, exc)
+            await send_whole_text(
+                "Sorry, I hit a quick snag on my end. Could you say that one more time?"
+            )
+            silence_guard.arm(wrapup=False)
+
     logger.info("ConversationRelay WebSocket connected")
 
     try:
@@ -75,60 +209,49 @@ async def conversation_relay_ws(ws: WebSocket):
 
             if event_type == "setup":
                 call_sid = event.get("callSid", "unknown")
-                logger.info("Call setup | callSid=%s", call_sid)
+                logger.info(
+                    "Call setup | callSid=%s | provider=%s | model=%s",
+                    call_sid,
+                    llm.provider,
+                    llm.model,
+                )
+                silence_guard.arm(wrapup=False)
 
             elif event_type == "prompt":
                 voice_prompt = (event.get("voicePrompt") or "").strip()
-                logger.info("Caller spoke | callSid=%s | text=%r", call_sid, voice_prompt)
                 if not voice_prompt:
                     continue
-
-                lower = voice_prompt.lower()
-                if any(word in lower for word in ("goodbye", "bye", "hang up")):
-                    await ws.send_text(
-                        json.dumps(
-                            {
-                                "type": "text",
-                                "token": "Thanks for testing ClaimConnect A I. Goodbye!",
-                                "last": True,
-                            }
-                        )
-                    )
-                    await ws.send_text(json.dumps({"type": "end"}))
-                    continue
-
-                await ws.send_text(
-                    json.dumps(
-                        {
-                            "type": "text",
-                            "token": f"I heard you say: {voice_prompt}. Say goodbye whenever you want to hang up.",
-                            "last": True,
-                        }
-                    )
-                )
+                logger.info("Caller spoke | callSid=%s | text=%r", call_sid, voice_prompt)
+                silence_guard.cancel()
+                cancel_active_turn()
+                active_task = asyncio.create_task(run_streaming_turn(voice_prompt))
 
             elif event_type == "interrupt":
-                logger.info(
-                    "Caller interrupted | callSid=%s | heard=%r",
-                    call_sid,
-                    event.get("utteranceUntilInterrupt"),
-                )
+                heard = (event.get("utteranceUntilInterrupt") or "").strip()
+                logger.info("Caller interrupted | callSid=%s | heard=%r", call_sid, heard)
+                silence_guard.cancel()
+                cancel_active_turn()
+                if heard:
+                    if history and history[-1]["role"] == "assistant":
+                        history[-1]["content"] = heard
+                    else:
+                        history.append({"role": "assistant", "content": heard})
 
             elif event_type == "dtmf":
-                digit = event.get("digit", "")
+                digit = str(event.get("digit", "")).strip()
                 logger.info("Caller pressed DTMF | callSid=%s | digit=%s", call_sid, digit)
-                await ws.send_text(
-                    json.dumps(
-                        {
-                            "type": "text",
-                            "token": f"You pressed {digit}.",
-                            "last": True,
-                        }
+                silence_guard.cancel()
+                if digit:
+                    cancel_active_turn()
+                    active_task = asyncio.create_task(
+                        run_streaming_turn(f"[Caller pressed keypad digit {digit}]")
                     )
-                )
 
             else:
                 logger.info("Other event | callSid=%s | type=%s", call_sid, event_type)
 
     except WebSocketDisconnect:
         logger.info("Call disconnected | callSid=%s", call_sid)
+    finally:
+        silence_guard.cancel()
+        cancel_active_turn()
