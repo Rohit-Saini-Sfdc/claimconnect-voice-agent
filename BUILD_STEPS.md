@@ -110,4 +110,5 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 - Deploy public HTTPS/WSS service, connect Twilio production webhooks, verify LangSmith traces and safety/guardrail evals.
 
 ### Step 6: Polish, Open-Source Docs, Demo Video & Submission
-- Add open-source `LICENSE` (MIT) and complete `README.md`, record ≤ 3-minute demo video (live call in first 10–15 seconds), verify live judge phone number, and submit on Devpost before **Jan 25, 2027, 5:00 PM PT**.
+- [ ] *(Optional end-of-project polish)* Create a free-tier Mem0 Cloud account (`app.mem0.ai`) and set `MEM0_API_KEY` on Railway for managed Mem0 Cloud semantic memory across redeployments (falls back cleanly to `./data/caller_memory.json` until then).
+- [ ] Complete `README.md`, record ≤ 3-minute demo video (live call in first 10–15 seconds), verify live judge phone number, and submit on Devpost before **Jan 25, 2027, 5:00 PM PT**.
