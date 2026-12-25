@@ -138,11 +138,21 @@ For **`GR-01`**, we use a **two-layer hybrid defense-in-depth** design:
 1. **Layer 1 — Deterministic Regex (`< 1ms` in `guardrail_router`):** Catches explicit emergency words (*"bleeding"*, *"neck hurts"*, *"chest pain"*, *"fire"*, *"911"*, *"trapped"*) with **zero extra latency**, zero extra token cost, and 100% deterministic audit-proof enforcement before the LLM runs.
 2. **Layer 2 — LLM-invoked `trigger_safety_escalation` tool (`tool_registry.py`):** Always available pre-auth and post-auth on Sarah's normal turn (no separate classifier round-trip!). Catches subtle emergencies regex might miss (e.g., *"my toddler isn't waking up in the backseat"* or *"fuel is leaking"*), flips `safety_status = "unsafe"`, logs `GR-01 escalated` + a callback request, blocks all claim tools, and advises dialing 911.
 
+#### Q16: What is SSE, and why did we use SSE instead of WebSockets for the Live Adjuster Dashboard?
+**SSE (Server-Sent Events)** is a standard HTTP streaming protocol (`Content-Type: text/event-stream`) that lets the server push real-time events one-way to the browser over a single persistent HTTP connection (`new EventSource('/api/events/stream')` in `app/static/dashboard.html`).
+
+| Dimension | WebSockets (`WSS /ws`) | SSE (`GET /api/events/stream`) |
+| --- | --- | --- |
+| **Direction** | Full-duplex (two-way) | One-way (server → browser) |
+| **Where we use it** | **Twilio Conversation Relay** — continuous bidirectional caller speech, barge-in interrupts, DTMF, and streaming Sarah TTS tokens | **Live Adjuster Dashboard** — pushing `call_started`, `transcript`, `stage_changed`, `photo_attached`, `claim_created`, `claim_updated`, and `telemetry_updated` in `< 500ms` |
+| **Browser & Proxy UX** | Requires manual heartbeat & reconnect logic | Native browser auto-reconnect, plain HTTP/HTTPS, zero extra libraries, works cleanly behind Cloudflare Tunnel & Railway proxies |
+| **Adjuster Actions** | — | Standard REST `PATCH /api/claims/{id}/status` for 1-click status updates (simple, cache-safe, easy to test) |
+
 ---
 
 ### 3. Infrastructure & Deployment
 
-#### Q16: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
+#### Q17: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
 - **Railway vs. Streamlit Community Cloud:** Streamlit Community Cloud only hosts lightweight Python UI apps (no custom FastAPI WebSockets, no Postgres DB, sleeps when idle). **Railway** (`railway.com`) is a full backend + database cloud that auto-deploys FastAPI from GitHub with always-on HTTPS/WSS, one-click managed **PostgreSQL (`pgvector`)**, and persistent disk volumes (~$5/month Hobby tier).
 - **Why Railway over GCP / Cloud Run (`DEC-10`)?**
   - **You CAN run ClaimConnect on Google Cloud Run** (Cloud Run supports WebSockets up to 60 minutes per call, and our FastAPI container is 100% portable).
@@ -150,7 +160,7 @@ For **`GR-01`**, we use a **two-layer hybrid defense-in-depth** design:
   - **Other alternatives:** *AWS ECS/App Runner* (heavier IAM/VPC/RDS setup for a hackathon), *Render* (free tier sleeps, dropping judge calls), and *Fly.io + Supabase/Neon* (splits app & DB across two platforms).
   - **Locked Decision:** Keep **Railway** for V1 (`DEC-10`); easy to move our FastAPI container to **GCP Cloud Run + Cloud SQL/Neon + GCS** later if needed.
 
-#### Q17: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
+#### Q18: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
 It is a **SQLAlchemy async connection URL** split into three parts:
 - **`sqlite`** — Uses SQLite, a lightweight single-file local database (so you don't need to install or run a Postgres server on your Mac during development and offline tests).
 - **`+aiosqlite`** — The async Python driver so database reads/writes never block FastAPI's real-time voice WebSocket loop.
@@ -158,13 +168,13 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 **Can you name it anything?** Yes — set `DATABASE_URL` in your local `.env` to any folder and `.db` filename you prefer (e.g., `sqlite+aiosqlite:///./data/my_claims.db`). `app/db/database.py` creates the directory and file automatically, and `.gitignore` ignores `data/` and `*.db` so local test data is never committed. In production on **Railway**, swap `DATABASE_URL` to Railway's managed **PostgreSQL** URL (`postgresql+psycopg://...`) with zero code changes.
 
-#### Q18: What is the SQLAlchemy ORM layer, and why do we use it?
+#### Q19: What is the SQLAlchemy ORM layer, and why do we use it?
 **ORM (Object-Relational Mapper)** translates between Python objects and relational database tables so we don't have to hand-write dialect-specific raw SQL strings everywhere:
 - **Tables as classes (`app/db/models.py`):** Each Python class (`Policy`, `PolicyCoverage`, `Vehicle`, `Claim`, `GuardrailAuditEvent`) maps to a database table, and its typed attributes map to columns.
 - **Pythonic queries:** Calls like `session.add(claim)` and `select(Policy).where(...)` are compiled into safe, parameterized SQL automatically.
 - **Why we chose SQLAlchemy 2.0:** (1) **Zero-rewrite portability** between local **SQLite** and production **Railway PostgreSQL** via `DATABASE_URL`, (2) **non-blocking async I/O** (`AsyncSession`) during live voice WebSockets, and (3) built-in schema creation and SQL-injection protection.
 
-#### Q19: What exact starter data does `app/db/seed.py` seed (and auto-provision)?
+#### Q20: What exact starter data does `app/db/seed.py` seed (and auto-provision)?
 `app/db/seed.py` populates four sets of data automatically (idempotently on startup, plus on-demand when a new caller verifies):
 
 **1. Standard Policy Coverages (`policy_coverages` — attached to every seeded & auto-provisioned policy)**
@@ -204,10 +214,10 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 ### 4. Hackathon & Judge Testing
 
-#### Q20: How can a Devpost judge call the hotline cold without pre-registering?
+#### Q21: How can a Devpost judge call the hotline cold without pre-registering?
 When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
-#### Q21: What Twilio Voice AI Hackathon rules must we remember?
+#### Q22: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.
