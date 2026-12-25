@@ -118,9 +118,13 @@ Our RAG pipeline (`app/services/rag_service.py`) is built to be fast during phon
 #### Q12: Why Google Gemini 4 (`gemini-4-hydrogen` & `gemini-embedding-001`) as default instead of only OpenAI or Claude?
 `gemini-4-hydrogen` offers fast streaming time-to-first-token (critical for natural phone feel), built-in native vision for MMS photos, low cost for running 19-case evaluation suites, and official Twilio Conversation Relay starter support. `gemini-embedding-001` converts policy document chunks into vectors for `pgvector` RAG search. Better yet, our `llm_factory.py` is **model-agnostic** (`DEC-02`) — switching to OpenAI (`gpt-4.1`) or Claude (`claude-sonnet`) is a single environment variable change, letting us benchmark providers directly in LangSmith.
 
-#### Q13: What is Mem0, and how do we use it alongside PostgreSQL?
-**Mem0** (`mem0.ai`) is a dedicated **AI memory layer** that automatically extracts, stores, and retrieves long-term personal facts across separate conversations (like a caller's preferred name, recent incident context, or preference for PIN verification).
-- **How it works in ClaimConnect:** At call start (`setup`), we run a fast non-blocking Mem0 lookup (1.5s timeout) keyed by the caller's phone hash so Sarah can greet returning callers naturally (*"Welcome back, Jordan"*). After the call ends, a background task saves key takeaways to Mem0 so live turns never slow down.
+#### Q13: What is Mem0, where does it store memories, and do we need a `MEM0_API_KEY` on Railway?
+**Mem0** (`mem0.ai`) is a dedicated **AI memory layer** that automatically extracts, deduplicates, and retrieves long-term personal facts across separate conversations (like a caller's preferred name, recent `CLM-XXXX`, vehicle, or preference for PIN verification).
+- **Where memories are stored (`app/services/memory_service.py`):**
+  1. **Cloud mode (`MEM0_API_KEY` set):** Stored in **Mem0's managed Cloud** (`https://api.mem0.ai/v1/memories/`, backed by Mem0's vector store), keyed by a privacy-safe **SHA-256 hash of the caller's phone (`phone_memory_key`)** — never the raw phone number.
+  2. **Local fallback (`MEM0_API_KEY` omitted):** Stored locally in the gitignored JSON file `./data/caller_memory.json` so Call #2 returning-caller recognition works out-of-the-box with zero signup.
+- **How it works during a live call:** At `setup`, we run a non-blocking lookup with a hard **1.5s timeout** (`NFR-04`) so Sarah can greet returning callers naturally (*"Welcome back, Rohit"*). After hang-up, a background `asyncio.create_task` saves key takeaways without slowing live speech.
+- **Do we need `MEM0_API_KEY` on Railway?** **No — it is optional.** Without it, ClaimConnect falls back cleanly to `/data/caller_memory.json` on Railway's persistent volume (zero cost, zero extra account). However, adding a free-tier `MEM0_API_KEY` from `app.mem0.ai` enables real Mem0 Cloud semantic memory across redeployments and strengthens the hackathon/FDE stack showcase.
 - **Boundary vs. Postgres:** Mem0 is for **conversational memory & personalization only** — **PostgreSQL** remains the sole authoritative source of truth for claim status (`CLM-XXXX`), policy dates/limits, and verification state (`DEC-05`).
 
 #### Q14: How do we guarantee Sarah won't sound scripted, force `YYYY-MM-DD`, loop on silence, or hang idle?
