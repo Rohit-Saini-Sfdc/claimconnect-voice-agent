@@ -24,7 +24,10 @@ Here is the exact step-by-step lifecycle we verified live in **Step 4.1**:
 7. **Twilio TTS speaks into your ear:** Twilio converts our text tokens into spoken audio and plays Sarah's reply on your phone — repeating Steps 5–7 for every turn (and cutting off audio with an `interrupt` event if you talk over her).
 8. **Clean Hang-Up (`{"type": "end"}`):** When you say *"goodbye"* (or finish wrap-up), FastAPI sends a final closing `text` message followed by `{"type": "end"}`, and Twilio cleanly disconnects the call.
 
-> **Local Dev vs. Production:** In local dev, **Cloudflare Tunnel** (or `ngrok`) temporarily exposes our Mac's local port (`127.0.0.1:8765`) via an outbound encrypted tunnel so Twilio can reach it. In production, **Railway** replaces the tunnel with a permanent public `https://` / `wss://` URL.
+> **Local Dev vs. Production:** Even though **Railway** hosts production, we permanently keep **Cloudflare Tunnel** (`cloudflared`) documented for zero-signup local dev & phone testing:
+> 1. Terminal 1 — Start FastAPI locally: `.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8765`
+> 2. Terminal 2 — Start tunnel: `.venv/bin/cloudflared tunnel --url http://127.0.0.1:8765` *(prints a temporary `https://<random>.trycloudflare.com` URL)*
+> 3. Twilio Console → `+1 507 690 6958` → **Voice Webhook (HTTP POST)** → paste `https://<random>.trycloudflare.com/twiml` and save. *(In production, replace with the permanent Railway URL.)*
 
 #### Q2: What does Twilio handle vs. what lives in our Python code?
 - **Twilio handles:** Phone number/PSTN routing, Speech-to-Text (STT), Text-to-Speech (TTS), turn-taking, barge-in interruption detection, DTMF keypad detection, Verify OTP delivery, and inbound MMS hosting.
