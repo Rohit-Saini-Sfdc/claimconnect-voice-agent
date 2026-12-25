@@ -25,6 +25,7 @@ Used By:
       `app/api/dashboard_routes.py`.
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -110,19 +111,31 @@ def format_spoken_vision_summary(
 
 
 class GeminiVisionService:
-    """Analyzes MMS vehicle photos using google-genai (default: gemini-4-hydrogen)."""
+    """Analyzes MMS vehicle photos using google-genai (default: gemini-4-hydrogen with fast flash-lite resilience)."""
 
-    def __init__(self, api_key: str, model: str = "gemini-4-hydrogen") -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-4-hydrogen",
+        fallback_model: str = "gemini-3.1-flash-lite",
+        timeout_sec: float = 12.0,
+    ) -> None:
         if not api_key:
             raise RuntimeError("GEMINI_API_KEY is required for GeminiVisionService")
         from google import genai
+        from google.genai import types
 
         self.provider = "gemini"
         self.model = model
-        self._client = genai.Client(api_key=api_key)
+        self._fallback_model = fallback_model
+        self._timeout_sec = timeout_sec
+        self._client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=int(timeout_sec * 1000)),
+        )
 
-    async def analyze_damage(
-        self, image_bytes: bytes, mime_type: str
+    async def _call_model(
+        self, model_name: str, image_bytes: bytes, mime_type: str
     ) -> ObservableDamageAssessment:
         from google.genai import types
 
@@ -133,22 +146,41 @@ class GeminiVisionService:
             "response_json_schema": _RawVisionResponse.model_json_schema(),
             "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
         }
-        if self.model.startswith("gemini-4-"):
+        if model_name.startswith("gemini-4-"):
             config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-        elif "flash-lite" in self.model:
+        elif "flash-lite" in model_name:
             config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="minimal")
 
-        response = await self._client.aio.models.generate_content(
-            model=self.model,
-            contents=[
-                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-                "Inspect this uploaded photo and report only observable vehicle damage facts.",
-            ],
-            config=types.GenerateContentConfig(**config_kwargs),
+        response = await asyncio.wait_for(
+            self._client.aio.models.generate_content(
+                model=model_name,
+                contents=[
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                    "Inspect this uploaded photo and report only observable vehicle damage facts.",
+                ],
+                config=types.GenerateContentConfig(**config_kwargs),
+            ),
+            timeout=self._timeout_sec,
         )
         raw_text = (getattr(response, "text", None) or "").strip()
         raw = _RawVisionResponse.model_validate_json(raw_text)
         return ObservableDamageAssessment(**raw.model_dump())
+
+    async def analyze_damage(
+        self, image_bytes: bytes, mime_type: str
+    ) -> ObservableDamageAssessment:
+        try:
+            return await self._call_model(self.model, image_bytes, mime_type)
+        except Exception as exc:
+            if self._fallback_model and self._fallback_model != self.model:
+                logger.warning(
+                    "Primary Gemini vision (%s) failed/timed out (%s); retrying with %s",
+                    self.model,
+                    type(exc).__name__,
+                    self._fallback_model,
+                )
+                return await self._call_model(self._fallback_model, image_bytes, mime_type)
+            raise
 
 
 class OpenAIVisionService:

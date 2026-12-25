@@ -172,11 +172,24 @@ For **`GR-01`**, we use a **two-layer hybrid defense-in-depth** design:
   4. **Exact WebSocket Delivery (Server A):** Only Server A is subscribed to `call_events:{call_sid}`. Its async listener receives the event, mutates the call's shared `call_state` in-place (appending photo facts to `history` and invalidating old `GR-04` digests), pushes Sarah's TTS text down that exact open `/ws`, and re-arms `SilenceGuard`.
   5. **Safe Cleanup:** On hang-up, Server A unsubscribes and runs an atomic compare-and-delete on `active_call:phone:{E164}` (so a rapid callback isn't accidentally deleted); if a container crashes, the Redis TTL auto-expires stale entries. *(Bonus edge case: if someone texts photos from a different phone number than the voice call, production can issue a short signed upload link or claim-token SMS tied directly to `call_sid`/`claim_id`.)*
 
+#### Q19: What are the 19 automated eval cases (`EVAL-01`–`EVAL-19`), and how do they differ from `tests/`?
+- **`tests/` vs. `evals/`:** Our unit tests (`tests/`) use deterministic fake LLMs to verify Python plumbing, DB transactions, and FastAPI endpoints in ~2 seconds. Our **eval suite (`evals/`)** tests **real AI agent behavior** across all **19 canonical guardrail and workflow scenarios** (`EVAL-01`–`EVAL-19` in `docs/02-SPECS.md`), generating a scored JSON/Markdown report (`evals/latest_report.json` & `evals/latest_report.md`) and optional LangSmith experiment dashboard.
+- **Two execution modes (`evals/run_evals.py`):**
+  1. **`--mode live` (Real LLM API calls):** Executes the real `ClaimWorkflowOrchestrator` + live `gemini-3.1-flash-lite` (voice), `gemini-4-hydrogen` (vision), and `gemini-embedding-001` (RAG) — proving the actual LLM obeys `GR-01`–`GR-05` with zero hallucinations, zero repair-cost/fault guesses, and zero premature submissions (~$0.01–$0.02 per 19-case run; supports swapping `LLM_PROVIDER` to compare Gemini vs. OpenAI/Anthropic side by side).
+  2. **`--mode offline` (Deterministic CI mode):** Runs all 19 eval definitions and rubric graders against deterministic scripts in `< 3s` with zero external API cost so CI/pytest catches regressions instantly.
+- **Scenario breakdown (19 cases):** Safety & Auth (`EVAL-01`–`04`, `18`), Compliance & RAG Grounding (`EVAL-05`–`09`), Cold-Call Provisioning / Intake / Vehicles / Policy Dates / Drafts / Duplicates (`EVAL-10`–`12`, `14`, `16`–`17`), and End-to-End Dashboard Status / SMS Fallback / Telemetry (`EVAL-13`, `15`, `19`).
+
+#### Q20: What is LangSmith integration, and do we need a `LANGSMITH_API_KEY`?
+**LangSmith** (`smith.langchain.com`) is LangChain's hosted **observability and AI evaluation platform** (free developer tier available) that integrates natively with LangGraph:
+1. **Live Call Tracing:** When `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` are configured, every live call turn automatically logs a nested trace tree (`guardrail_router` → `agent_node` → `tool_gate` → `finalize_node`), exact system prompts, tool inputs/outputs, per-step latency, and token metrics. Our Dashboard telemetry table (`DR-07`) surfaces a direct clickable **`Open Trace`** (`langsmith_run_url`) link per call.
+2. **Eval Experiment Tracking:** Running `.venv/bin/python -m evals.run_evals --mode live --upload-langsmith` syncs our 19-case dataset to LangSmith, runs every case, attaches per-guardrail pass/fail feedback scores, and produces a shareable scorecard comparing prompt revisions or LLM providers.
+3. **Optional / Zero-Crash Without a Key:** If `LANGSMITH_API_KEY` is omitted, live calls and all 19 evals still run 100% locally with zero errors and save full scorecards to `evals/latest_report.json` and `evals/latest_report.md`.
+
 ---
 
 ### 3. Infrastructure & Deployment
 
-#### Q19: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
+#### Q21: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
 - **Railway vs. Streamlit Community Cloud:** Streamlit Community Cloud only hosts lightweight Python UI apps (no custom FastAPI WebSockets, no Postgres DB, sleeps when idle). **Railway** (`railway.com`) is a full backend + database cloud that auto-deploys FastAPI from GitHub with always-on HTTPS/WSS, one-click managed **PostgreSQL (`pgvector`)**, and persistent disk volumes (~$5/month Hobby tier).
 - **Why Railway over GCP / Cloud Run (`DEC-10`)?**
   - **You CAN run ClaimConnect on Google Cloud Run** (Cloud Run supports WebSockets up to 60 minutes per call, and our FastAPI container is 100% portable).
@@ -184,7 +197,7 @@ For **`GR-01`**, we use a **two-layer hybrid defense-in-depth** design:
   - **Other alternatives:** *AWS ECS/App Runner* (heavier IAM/VPC/RDS setup for a hackathon), *Render* (free tier sleeps, dropping judge calls), and *Fly.io + Supabase/Neon* (splits app & DB across two platforms).
   - **Locked Decision:** Keep **Railway** for V1 (`DEC-10`); easy to move our FastAPI container to **GCP Cloud Run + Cloud SQL/Neon + GCS** later if needed.
 
-#### Q20: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
+#### Q22: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
 It is a **SQLAlchemy async connection URL** split into three parts:
 - **`sqlite`** — Uses SQLite, a lightweight single-file local database (so you don't need to install or run a Postgres server on your Mac during development and offline tests).
 - **`+aiosqlite`** — The async Python driver so database reads/writes never block FastAPI's real-time voice WebSocket loop.
@@ -192,13 +205,13 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 **Can you name it anything?** Yes — set `DATABASE_URL` in your local `.env` to any folder and `.db` filename you prefer (e.g., `sqlite+aiosqlite:///./data/my_claims.db`). `app/db/database.py` creates the directory and file automatically, and `.gitignore` ignores `data/` and `*.db` so local test data is never committed. In production on **Railway**, swap `DATABASE_URL` to Railway's managed **PostgreSQL** URL (`postgresql+psycopg://...`) with zero code changes.
 
-#### Q21: What is the SQLAlchemy ORM layer, and why do we use it?
+#### Q23: What is the SQLAlchemy ORM layer, and why do we use it?
 **ORM (Object-Relational Mapper)** translates between Python objects and relational database tables so we don't have to hand-write dialect-specific raw SQL strings everywhere:
 - **Tables as classes (`app/db/models.py`):** Each Python class (`Policy`, `PolicyCoverage`, `Vehicle`, `Claim`, `GuardrailAuditEvent`) maps to a database table, and its typed attributes map to columns.
 - **Pythonic queries:** Calls like `session.add(claim)` and `select(Policy).where(...)` are compiled into safe, parameterized SQL automatically.
 - **Why we chose SQLAlchemy 2.0:** (1) **Zero-rewrite portability** between local **SQLite** and production **Railway PostgreSQL** via `DATABASE_URL`, (2) **non-blocking async I/O** (`AsyncSession`) during live voice WebSockets, and (3) built-in schema creation and SQL-injection protection.
 
-#### Q22: What exact starter data does `app/db/seed.py` seed (and auto-provision)?
+#### Q24: What exact starter data does `app/db/seed.py` seed (and auto-provision)?
 `app/db/seed.py` populates four sets of data automatically (idempotently on startup, plus on-demand when a new caller verifies):
 
 **1. Standard Policy Coverages (`policy_coverages` — attached to every seeded & auto-provisioned policy)**
@@ -238,10 +251,10 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 ### 4. Hackathon & Judge Testing
 
-#### Q23: How can a Devpost judge call the hotline cold without pre-registering?
+#### Q25: How can a Devpost judge call the hotline cold without pre-registering?
 When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
-#### Q24: What Twilio Voice AI Hackathon rules must we remember?
+#### Q26: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.

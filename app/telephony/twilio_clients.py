@@ -93,11 +93,15 @@ async def send_claim_receipt_sms(
         return SmsReceiptResult(status="sent", message_sid=sid, note="SMS receipt delivered.")
     except Exception as exc:
         err_str = str(exc)
+        err_code = getattr(exc, "code", None)
         # Error 30034 (US A2P 10DLC unregistered) or 21608 (Trial unverified number)
-        if any(code in err_str for code in ("30034", "21608", "21408", "30007")):
+        if err_code in {30034, 21608, 21408, 30007} or any(
+            code in err_str for code in ("30034", "21608", "21408", "30007")
+        ):
             logger.warning(
-                "SMS receipt skipped due to carrier/trial restriction | claim=%s | err=%s",
+                "SMS receipt skipped due to carrier/trial restriction | claim=%s | code=%s | err=%s",
                 claim_number,
+                err_code,
                 err_str[:160],
             )
             return SmsReceiptResult(

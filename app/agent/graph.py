@@ -36,6 +36,7 @@ import logging
 import re
 import time
 from typing import Any
+import uuid
 
 from langgraph.graph import END, START, StateGraph
 
@@ -47,6 +48,7 @@ from app.config import Settings
 from app.db.database import Database
 from app.services.audit_service import create_callback_request, log_guardrail_event
 from app.services.claim_service import find_open_draft, upsert_draft_claim
+from app.services.langsmith_service import build_langsmith_run_config
 from app.services.policy_service import load_or_provision_caller_policy
 
 logger = logging.getLogger("claimconnect.graph")
@@ -72,7 +74,7 @@ INJURY_POSITIVE_RE = re.compile(
 INJURY_NEGATION_RE = re.compile(
     r"\b("
     r"no one|nobody|none|not hurt|not injured|no injuries|no injury|no pain|"
-    r"no danger|not in danger|everyone is safe|everyone's safe|we are safe|"
+    r"no danger|not in danger|everyone is safe|everyone's safe|everyone is fine|everyone's fine|we are safe|"
     r"we're safe|we are okay|we're okay|all safe|all good|i'm fine|i am fine|"
     r"no one is hurt|nobody is hurt|nobody was hurt|nobody got hurt|"
     r"no one was injured|no bleeding|no emergency"
@@ -120,6 +122,8 @@ def detect_emergency_signal(text: str, current_stage: str) -> str:
             return "unsafe"
         if has_negation:
             return "safe"
+    elif current_stage == ClaimStage.GREETING_AND_INTENT.value and has_negation:
+        return "safe"
 
     if has_positive and not has_negation:
         return "unsafe"
@@ -377,7 +381,10 @@ class ClaimWorkflowOrchestrator:
                     ),
                     "end_call": True,
                 }
-            if sig == "safe" and stage == ClaimStage.SAFETY_TRIAGE.value:
+            if sig == "safe" and stage in (
+                ClaimStage.SAFETY_TRIAGE.value,
+                ClaimStage.GREETING_AND_INTENT.value,
+            ):
                 safety_status = "safe"
                 updates["safety_status"] = "safe"
                 async with self.db.session() as sess:
@@ -388,12 +395,13 @@ class ClaimWorkflowOrchestrator:
                         "passed",
                         "Caller confirmed no injuries or immediate danger.",
                     )
-                stage = (
-                    ClaimStage.POLICY_LOAD.value
-                    if is_verified
-                    else ClaimStage.IDENTITY_VERIFICATION.value
-                )
-                updates["stage"] = stage
+                if stage == ClaimStage.SAFETY_TRIAGE.value:
+                    stage = (
+                        ClaimStage.POLICY_LOAD.value
+                        if is_verified
+                        else ClaimStage.IDENTITY_VERIFICATION.value
+                    )
+                    updates["stage"] = stage
 
         # --- 2. Intent classification on GREETING_AND_INTENT ---
         intent = state.get("intent", "unknown")
@@ -477,6 +485,7 @@ class ClaimWorkflowOrchestrator:
                     )
                 return {
                     **updates,
+                    "available_vehicles": [],
                     "stage": ClaimStage.NOT_AUTHORIZED_CALLBACK.value,
                     "forced_reply": (
                         "Thank you for verifying. Your profile is listed as a driver without permission "
@@ -808,6 +817,8 @@ class ClaimWorkflowOrchestrator:
         user_message: str,
         *,
         on_token: Callable[[str], Awaitable[None]] | None = None,
+        run_id: uuid.UUID | None = None,
+        turn_index: int = 0,
     ) -> ClaimAgentState:
         """Execute one full conversational turn through the LangGraph workflow."""
         turn_input = dict(state)
@@ -829,9 +840,18 @@ class ClaimWorkflowOrchestrator:
         turn_input["pending_tool_calls"] = []
         turn_input["turn_tools_executed"] = []
 
+        effective_run_id = run_id or uuid.uuid4()
+        run_config = build_langsmith_run_config(
+            self.settings,
+            call_sid=str(state.get("call_sid") or "unknown"),
+            turn_index=turn_index,
+            stage=str(state.get("stage") or ClaimStage.GREETING_AND_INTENT.value),
+            run_id=effective_run_id,
+        )
+
         token = _token_callback_var.set(on_token)
         try:
-            result = await self._graph.ainvoke(turn_input)
+            result = await self._graph.ainvoke(turn_input, config=run_config)
         finally:
             _token_callback_var.reset(token)
 

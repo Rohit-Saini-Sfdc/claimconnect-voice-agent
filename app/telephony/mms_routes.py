@@ -25,6 +25,7 @@ Used By:
 """
 
 from datetime import datetime, timezone
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -195,10 +196,11 @@ async def process_inbound_photo(
     file_path = storage_root / f"{photo_id}{ext}"
     file_path.write_bytes(image_bytes)
 
-    # Step 4: Run GR-03 observable-only Vision analysis
+    # Step 4: Run GR-03 observable-only Vision analysis (strict 22s outer ceiling so caller never hangs)
     try:
-        assessment: ObservableDamageAssessment = await vision.analyze_damage(
-            image_bytes, clean_mime
+        assessment: ObservableDamageAssessment = await asyncio.wait_for(
+            vision.analyze_damage(image_bytes, clean_mime),
+            timeout=22.0,
         )
     except Exception as exc:
         logger.exception("Vision analysis failed; falling back to safe metadata: %s", exc)

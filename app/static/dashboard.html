@@ -555,7 +555,7 @@
         <table class="tel-table">
           <thead>
             <tr>
-              <th>Caller</th><th>Model</th><th>Duration</th><th>Avg TTFT</th><th>Turns / Int.</th><th>Tools Ok/Err</th><th>Tokens (In/Out)</th><th>Est. Cost</th>
+              <th>Caller</th><th>Model</th><th>Duration</th><th>Avg TTFT</th><th>Turns / Int.</th><th>Tools Ok/Err</th><th>Tokens (In/Out)</th><th>Est. Cost</th><th>Trace</th>
             </tr>
           </thead>
           <tbody>
@@ -569,6 +569,7 @@
                 <td>${esc(t.tools_succeeded)} / ${esc(t.tools_failed)}</td>
                 <td>${esc(t.input_tokens)} / ${esc(t.output_tokens)}</td>
                 <td>$${Number(t.estimated_cost_usd || 0).toFixed(5)}</td>
+                <td>${t.langsmith_run_url ? `<a href="${esc(t.langsmith_run_url)}" target="_blank" rel="noopener" style="color:var(--accent)">LangSmith ↗</a>` : '<span style="color:var(--muted)">Local</span>'}</td>
               </tr>`).join('')}
           </tbody>
         </table>`;

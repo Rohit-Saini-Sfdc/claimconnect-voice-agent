@@ -36,6 +36,7 @@ import logging
 from pathlib import Path
 import re
 import time
+import uuid
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
@@ -51,6 +52,11 @@ from app.config import Settings, load_settings
 from app.db.database import Database
 from app.db.models import Claim, PhotoEvidence
 from app.db.seed import mask_phone, normalize_phone, seed_baseline_data
+from app.services.langsmith_service import (
+    build_langsmith_trace_url,
+    configure_langsmith_env,
+    is_langsmith_enabled,
+)
 from app.services.memory_service import MemoryService
 from app.services.telemetry_service import CallMetricsTracker, DashboardEventBus
 from app.telephony.call_registry import ActiveCallRegistry, LiveCallSession
@@ -167,12 +173,14 @@ def _get_event_bus() -> DashboardEventBus:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings = _get_settings()
+    ls_active = configure_langsmith_env(settings)
     db = await _ensure_db(settings)
     _get_call_registry()
     _get_event_bus()
     logger.info(
-        "Database initialized (%s), baseline seeded, and Live Adjuster Dashboard mounted",
+        "Database initialized (%s), baseline seeded, LangSmith=%s, and Live Adjuster Dashboard mounted",
         "postgres" if db.is_postgres else "sqlite",
+        "enabled" if ls_active else "local-only",
     )
     yield
     cached: Database | None = getattr(_app.state, "db", None)
@@ -364,11 +372,12 @@ async def health():
     db = await _ensure_db(settings)
     return {
         "status": "ok",
-        "step": "milestone-3-mms-dashboard-mem0",
+        "step": "milestone-4a-evals-langsmith",
         "provider": settings.llm_provider,
         "model": settings.voice_model,
         "vision_model": settings.vision_model,
         "database": "postgres" if db.is_postgres else "sqlite",
+        "langsmith_enabled": is_langsmith_enabled(settings),
     }
 
 
@@ -531,8 +540,14 @@ async def conversation_relay_ws(ws: WebSocket):
                     await send_json_safe({"type": "text", "token": emit, "last": False})
 
         try:
+            turn_run_id = uuid.uuid4()
+            turn_idx = (metrics.responses_completed + 1) if metrics is not None else 1
             updated_state = await orchestrator.run_turn(
-                call_state, user_text, on_token=on_token
+                call_state,
+                user_text,
+                on_token=on_token,
+                run_id=turn_run_id,
+                turn_index=turn_idx,
             )
             call_state = updated_state
             if live_session is not None:
@@ -547,6 +562,9 @@ async def conversation_relay_ws(ws: WebSocket):
             new_tool_results = all_results[-n_turn_tools:] if n_turn_tools else []
 
             if metrics is not None:
+                trace_url = build_langsmith_trace_url(settings, turn_run_id)
+                if trace_url:
+                    metrics.langsmith_run_url = trace_url
                 input_chars = sum(len(m.get("content", "")) for m in (call_state.get("history") or []))
                 metrics.record_turn(
                     ttft_ms=first_token_ms or total_ms,

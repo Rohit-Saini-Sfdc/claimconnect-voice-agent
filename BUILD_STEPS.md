@@ -102,12 +102,18 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
   - Added Live Adjuster Review Dashboard (`app/api/dashboard_routes.py` + `app/static/dashboard.html`) with Judge Quick-Start Strip (`DR-06`), live SSE call monitor (`DR-01`), Claims/Drafts/Callbacks queue (`DR-02`), MMS photo & `GR-01`–`GR-05` audit inspector (`DR-03`, `DR-04`), **1-Click Adjuster Status Toggle (`DR-05`)** reflected immediately in Call #2, and collapsible live call telemetry/cost table (`DR-07`).
   - Verified **26/26 automated pytest tests passing** (`2.25s`) + live `gemini-4-hydrogen` structured Vision smoke test.
 
+- [x] **4.6 — Milestone 4a: 19-Case Guardrail Eval Suite & LangSmith Integration:**
+  - Added optional LangSmith tracing & Dashboard trace linking (`app/services/langsmith_service.py`, `app/config.py`, `app/agent/graph.py`, `app/main.py`, `app/static/dashboard.html`) — non-blocking and zero-crash without `LANGSMITH_API_KEY`.
+  - Built canonical 19-scenario eval suite (`evals/dataset.py`, `evals/evaluators.py`, `evals/scenarios.py`, `evals/run_evals.py`) covering `EVAL-01`–`EVAL-19` in both `--mode offline` (`$0` CI) and `--mode live` (real Gemini + 429 rate-limit backoff + `--upload-langsmith` dataset/experiment sync).
+  - Hardened `GeminiVisionService` (`app/agent/vision_service.py`) with a strict 12s timeout + automatic `gemini-3.1-flash-lite` resilience fallback on transient `504 DEADLINE_EXCEEDED`, plus improved `GR-01` opening safe-phrase recognition and Twilio SDK `code=30034` detection.
+  - Added Q19–Q20 on Evals & LangSmith to [docs/FAQS.md](./docs/FAQS.md) and `tests/test_milestone4_evals_langsmith.py` (**30/30 pytest tests passing**, including **19/19 offline evals**).
+
 ---
 
 ## Upcoming Steps *(Will Be Detailed One Step at a Time)*
 
-### Step 5: Deployment, Observability & Automated Evals
-- Deploy public HTTPS/WSS service, connect Twilio production webhooks, verify LangSmith traces and safety/guardrail evals.
+### Step 5: Railway Production Deployment & Live Webhooks
+- Package `Dockerfile` + `railway.toml`, deploy FastAPI + Railway PostgreSQL (`pgvector`) + persistent photo volume, upgrade Twilio off Trial after Jan 5 (`$25` promo code), and wire production `/twiml` + `/mms` webhooks.
 
 ### Step 6: Polish, Open-Source Docs, Demo Video & Submission
 - [ ] *(Optional end-of-project polish)* Create a free-tier Mem0 Cloud account (`app.mem0.ai`) and set `MEM0_API_KEY` on Railway for managed Mem0 Cloud semantic memory across redeployments (falls back cleanly to `./data/caller_memory.json` until then).

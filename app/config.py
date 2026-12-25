@@ -57,10 +57,31 @@ class Settings:
     llm_first_token_timeout_sec: float
     prompt_debounce_sec: float
     prompt_fragment_debounce_sec: float
+    langsmith_tracing: bool = False
+    langsmith_api_key: str = ""
+    langsmith_project: str = "claimconnect-voice-agent"
+    langsmith_endpoint: str = "https://api.smith.langchain.com"
 
 
 def load_settings() -> Settings:
     load_dotenv(override=False)
+    ls_api_key = (
+        os.getenv("LANGSMITH_API_KEY") or os.getenv("LANGCHAIN_API_KEY") or ""
+    ).strip()
+    ls_tracing_raw = (
+        os.getenv("LANGSMITH_TRACING") or os.getenv("LANGCHAIN_TRACING_V2") or ""
+    ).strip().lower()
+    ls_tracing = ls_tracing_raw in {"1", "true", "yes"}
+    ls_project = (
+        os.getenv("LANGSMITH_PROJECT")
+        or os.getenv("LANGCHAIN_PROJECT")
+        or "claimconnect-voice-agent"
+    ).strip()
+    ls_endpoint = (
+        os.getenv("LANGSMITH_ENDPOINT")
+        or os.getenv("LANGCHAIN_ENDPOINT")
+        or "https://api.smith.langchain.com"
+    ).strip()
     return Settings(
         llm_provider=os.getenv("LLM_PROVIDER", "gemini").strip().lower(),
         voice_model=os.getenv("VOICE_MODEL", "gemini-3.1-flash-lite").strip(),
@@ -93,4 +114,8 @@ def load_settings() -> Settings:
         llm_first_token_timeout_sec=float(os.getenv("LLM_FIRST_TOKEN_TIMEOUT_SEC", "8.0")),
         prompt_debounce_sec=float(os.getenv("PROMPT_DEBOUNCE_SEC", "0.6")),
         prompt_fragment_debounce_sec=float(os.getenv("PROMPT_FRAGMENT_DEBOUNCE_SEC", "1.0")),
+        langsmith_tracing=ls_tracing,
+        langsmith_api_key=ls_api_key,
+        langsmith_project=ls_project,
+        langsmith_endpoint=ls_endpoint,
     )
