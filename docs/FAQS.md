@@ -197,7 +197,57 @@ For **`GR-01`**, we use a **two-layer hybrid defense-in-depth** design:
   - **Other alternatives:** *AWS ECS/App Runner* (heavier IAM/VPC/RDS setup for a hackathon), *Render* (free tier sleeps, dropping judge calls), and *Fly.io + Supabase/Neon* (splits app & DB across two platforms).
   - **Locked Decision:** Keep **Railway** for V1 (`DEC-10`); easy to move our FastAPI container to **GCP Cloud Run + Cloud SQL/Neon + GCS** later if needed.
 
-#### Q22: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
+#### Q22: How do we deploy ClaimConnect to Railway (step-by-step instructions)?
+Once `Dockerfile` and `railway.toml` are added to the repo (Milestone 4b), deploying ClaimConnect from GitHub to Railway takes ~5–10 minutes:
+
+1. **Create the Railway Project from GitHub:**
+   - Sign in at https://railway.com with GitHub → click **New Project → Deploy from GitHub repo** → choose `Rohit-Saini-Sfdc/claimconnect-voice-agent`.
+   - Railway watches `main` and auto-builds/redeploys whenever you push.
+   - Keep **Replicas = 1** (`single always-on container`) in V1 so `/ws`, `/mms`, `ActiveCallRegistry`, and `DashboardEventBus` share the same process memory (see Q18 for multi-replica Redis scaling).
+
+2. **Add Managed PostgreSQL (`pgvector`):**
+   - Inside the same Railway project canvas, click **+ New → Database → Add PostgreSQL** *(or Railway's `pgvector` Postgres template)*.
+   - Railway automatically exposes `${{Postgres.DATABASE_URL}}`.
+   - Zero code changes needed: `app/db/database.py` rewrites `postgres://` / `postgresql://` to `postgresql+psycopg://`, enables `pgvector`, creates all 11 tables, and seeds starter RAG clauses + QA personas automatically on boot.
+
+3. **Mount a Persistent Volume (for MMS Damage Photos):**
+   - Click your FastAPI service → **Volumes → Add Volume** → set **Mount Path** to `/app/data`.
+   - Without a volume, container redeploys wipe local disk files; with `/app/data` mounted, `PHOTO_STORAGE_DIR=/app/data/photos` (and fallback memory JSON) persist across deployments.
+
+4. **Set Environment Variables (FastAPI Service → Variables):**
+   | Variable | Value / Notes | Required? |
+   | --- | --- | --- |
+   | `LLM_PROVIDER` | `gemini` | Yes |
+   | `VOICE_MODEL` / `VISION_MODEL` | `gemini-3.1-flash-lite` / `gemini-4-hydrogen` | Yes |
+   | `GEMINI_API_KEY` | Dedicated `claimconnect-Twilio-hackathon` project key | Yes |
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (Railway reference variable) | Yes |
+   | `PHOTO_STORAGE_DIR` | `/app/data/photos` (matches mounted volume) | Yes |
+   | `PUBLIC_DOMAIN` | `<your-app>.up.railway.app` (bare hostname, no `https://`) | Yes |
+   | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` | From Twilio Console (needed for MMS download & signature validation) | Yes |
+   | `TWILIO_PHONE_NUMBER` | `+15076906958` | Yes |
+   | `TWILIO_VALIDATE_SIGNATURE` | `true` (enforces `X-Twilio-Signature` security in production) | Recommended |
+   | `DEMO_FALLBACK_PIN` | `2468` (shown on Dashboard Judge Quick-Start Strip) | Yes |
+   | `TWILIO_VERIFY_SERVICE_SID` | From Twilio Verify Console (for live SMS OTP) | Optional |
+   | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` | `true` + key from `smith.langchain.com` (live call traces in Dashboard) | Optional |
+   | `MEM0_API_KEY` | Free-tier key from `app.mem0.ai` (falls back to `/app/data` JSON when omitted) | Optional |
+
+5. **Generate Your Permanent Public HTTPS/WSS Domain:**
+   - Open FastAPI Service → **Settings → Networking → Generate Domain**.
+   - Railway issues a permanent HTTPS + WSS URL (e.g., `https://claimconnect-voice-agent-production.up.railway.app`) with auto-renewed TLS. Copy the hostname into `PUBLIC_DOMAIN` (Step 4) so `/twiml` advertises `wss://<PUBLIC_DOMAIN>/ws`.
+
+6. **Point Twilio Webhooks to Railway (`+1 507 690 6958`):**
+   - In Twilio Console → **Phone Numbers → Manage → Active numbers → `+1 507 690 6958`**:
+     - **Voice → A call comes in:** Webhook `https://<your-app>.up.railway.app/twiml` (`HTTP POST`)
+     - **Messaging → A message comes in:** Webhook `https://<your-app>.up.railway.app/mms` (`HTTP POST`)
+   - Click **Save configuration**. *(Remember to redeem your $25 hackathon promo code after Jan 5, 2027 to upgrade off Trial so judges can call cold without a trial prompt.)*
+
+7. **Verify Production End-to-End:**
+   - Check `https://<your-app>.up.railway.app/health` → confirm `"status": "ok"` and `"database": "postgres"`.
+   - Open `https://<your-app>.up.railway.app/` → confirm **Live SSE Connected** and your hotline/PIN strip render cleanly.
+   - Place Call #1 to `+1 507 690 6958`, text a damage photo mid-call, click **In Review** on the Dashboard, and place Call #2 to hear the live updated status!
+   - *(Local dev remains unchanged: keep using local SQLite + Cloudflare Quick Tunnel from Q1 whenever testing local edits before pushing to `main`.)*
+
+#### Q23: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
 It is a **SQLAlchemy async connection URL** split into three parts:
 - **`sqlite`** — Uses SQLite, a lightweight single-file local database (so you don't need to install or run a Postgres server on your Mac during development and offline tests).
 - **`+aiosqlite`** — The async Python driver so database reads/writes never block FastAPI's real-time voice WebSocket loop.
@@ -205,13 +255,13 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 **Can you name it anything?** Yes — set `DATABASE_URL` in your local `.env` to any folder and `.db` filename you prefer (e.g., `sqlite+aiosqlite:///./data/my_claims.db`). `app/db/database.py` creates the directory and file automatically, and `.gitignore` ignores `data/` and `*.db` so local test data is never committed. In production on **Railway**, swap `DATABASE_URL` to Railway's managed **PostgreSQL** URL (`postgresql+psycopg://...`) with zero code changes.
 
-#### Q23: What is the SQLAlchemy ORM layer, and why do we use it?
+#### Q24: What is the SQLAlchemy ORM layer, and why do we use it?
 **ORM (Object-Relational Mapper)** translates between Python objects and relational database tables so we don't have to hand-write dialect-specific raw SQL strings everywhere:
 - **Tables as classes (`app/db/models.py`):** Each Python class (`Policy`, `PolicyCoverage`, `Vehicle`, `Claim`, `GuardrailAuditEvent`) maps to a database table, and its typed attributes map to columns.
 - **Pythonic queries:** Calls like `session.add(claim)` and `select(Policy).where(...)` are compiled into safe, parameterized SQL automatically.
 - **Why we chose SQLAlchemy 2.0:** (1) **Zero-rewrite portability** between local **SQLite** and production **Railway PostgreSQL** via `DATABASE_URL`, (2) **non-blocking async I/O** (`AsyncSession`) during live voice WebSockets, and (3) built-in schema creation and SQL-injection protection.
 
-#### Q24: What exact starter data does `app/db/seed.py` seed (and auto-provision)?
+#### Q25: What exact starter data does `app/db/seed.py` seed (and auto-provision)?
 `app/db/seed.py` populates four sets of data automatically (idempotently on startup, plus on-demand when a new caller verifies):
 
 **1. Standard Policy Coverages (`policy_coverages` — attached to every seeded & auto-provisioned policy)**
@@ -251,10 +301,10 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 ### 4. Hackathon & Judge Testing
 
-#### Q25: How can a Devpost judge call the hotline cold without pre-registering?
+#### Q26: How can a Devpost judge call the hotline cold without pre-registering?
 When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
-#### Q26: What Twilio Voice AI Hackathon rules must we remember?
+#### Q27: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.
