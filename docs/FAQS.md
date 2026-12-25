@@ -65,9 +65,13 @@ On a standard single-leg phone call, merging a 3rd person on a mobile phone send
 
 ### 2. Architecture, AI & Data Layer
 
-#### Q9: Do we need RAG and MCP to check whether a policy and vehicle are covered?
-- **For structured policy checks — NO RAG, use PostgreSQL SQL:** Policy status, start/end dates (`effective_date`, `expiration_date`), coverage types, exact dollar limits, deductibles, driver roles, and active covered vehicles live in relational Postgres tables (`policies`, `policy_coverages`, `policy_participants`, `vehicles`). SQL checks are instant, deterministic, and zero-hallucination (`FR-15`, `FR-16`).
-- **For unstructured policy wording — YES RAG (`pgvector`):** Reserved strictly for natural-language policy clause Q&A (e.g., rental reimbursement rules, exclusions) with strict grounding (`GR-05`).
+#### Q9: Do we need RAG and MCP to check whether a policy and vehicle are covered — and how does RAG handle different policies per person?
+- **For structured policy checks — NO RAG, use SQL (`policies`, `policy_coverages`, `policy_participants`, `vehicles`):** Policy status, start/end dates (`effective_date`, `expiration_date`), coverage types, exact dollar limits, deductibles, driver roles, and active covered vehicles are stored **per `policy_id`** in relational SQL tables. Checks are instant, deterministic, and zero-hallucination (`FR-15`, `FR-16`).
+- **For unstructured policy wording — YES RAG (`policy_doc_chunks` + `pgvector`):** Real insurance contracts have prose terms (exclusions, rideshare rules, hail/glass, hit-and-run) that don't fit numeric SQL columns. If similarity falls below `0.72`, `rag_service.py` returns `NO_MATCHING_CLAUSE` so Sarah says *"not on file — your adjuster will confirm"* instead of hallucinating (`GR-05`).
+- **How RAG works when every person has a different policy (Tenant Isolation):**
+  1. **Shared base policy form (`policy_id = NULL`):** ~90% of standard legal wording is identical across a carrier's state auto form — represented by our 6 seeded baseline chunks.
+  2. **Per-customer endorsements/riders (`policy_id = <caller's policy_id>`):** Any personal rider (e.g., Rideshare Endorsement or Custom Equipment Rider) is stored tagged with that customer's `policy_id`.
+  3. **Strict query filter (`app/services/rag_service.py`):** Every search filters strictly to `policy_id == verified_caller_policy_id OR policy_id IS NULL` — guaranteeing RAG searches only that caller's endorsements plus the shared base form, and can never leak another policyholder's terms.
 - **MCP:** **Not required in V1** (`DEC-04`). Direct Python tools behind our stage-gated registry are faster, simpler, and enforce hard security/stage gates cleanly.
 
 #### Q10: Why Google Gemini 4 (`gemini-4-hydrogen` & `gemini-embedding-001`) as default instead of only OpenAI or Claude?
