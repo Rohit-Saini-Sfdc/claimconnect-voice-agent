@@ -1,4 +1,26 @@
-"""Voice persona, compliance guardrails, and dynamic stage prompt builder for Sarah."""
+"""Sarah's Voice Persona, Compliance Guardrails & Dynamic Stage Prompt Builder.
+
+Purpose:
+    Centralizes Sarah's natural, non-scripted spoken voice persona, strict `GR-01`–
+    `GR-05` behavioral instructions, welcome greeting, and per-turn dynamic system
+    prompt assembly based on live call state.
+
+Entry Point(s):
+    - `build_stage_system_prompt(state, stage_directive) -> str`: Generates the exact
+      system prompt injected into the LLM on each turn, combining persona rules,
+      grounded caller/policy/memory context, missing fields, and stage directives.
+
+Important Constants & Functions:
+    - `END_CALL_MARKER` (`"[[END_CALL]]"`): Silent control token appended by Sarah
+      when ready to end a call cleanly (stripped before TTS playback).
+    - `WELCOME_GREETING`: Warm opening line played immediately by Twilio on connect.
+    - `SARAH_BASE_PERSONA`: Core brevity, warmth, natural date parsing, and compliance
+      instructions (never guess payouts/fault, never narrate internal tool calls).
+
+Used By:
+    - `app/agent/graph.py` (`_agent_node`) and `app/main.py` (`WELCOME_GREETING`,
+      `END_CALL_MARKER`).
+"""
 
 import json
 

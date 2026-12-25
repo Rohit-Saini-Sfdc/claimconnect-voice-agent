@@ -1,4 +1,29 @@
-"""Observable-only damage photo vision analyzer strictly enforcing GR-03 (no fault, no cost)."""
+"""Observable-Only Damage Photo Vision Analyzer (`GR-03`).
+
+Purpose:
+    Analyzes inbound vehicle accident photos and outputs strictly observable exterior
+    damage facts using Pydantic structured outputs. Structurally excludes fault
+    verdicts, repair dollar estimates, and payout predictions (`GR-03`).
+
+Entry Point(s):
+    - `build_vision_service(settings) -> VisionAnalyzer`: Instantiates the configured
+      vision adapter (`GeminiVisionService` on `gemini-4-hydrogen` by default,
+      `OpenAIVisionService` when `LLM_PROVIDER=openai`, or `FallbackVisionService`).
+    - `format_spoken_vision_summary(assessment, include_disclaimer=True) -> str`:
+      Converts structured observations into a natural spoken confirmation for Sarah.
+
+Important Classes & Methods:
+    - `_RawVisionResponse` / `ObservableDamageAssessment`: Pydantic schemas locking
+      output fields to `is_vehicle_photo`, `damaged_areas`, `observable_damage`,
+      `severity_band`, `image_quality_note`, and deterministic `prohibited_claims_check`.
+    - `VisionAnalyzer` (Protocol): Defines `analyze_damage(image_bytes, mime_type)`.
+    - `GeminiVisionService` / `OpenAIVisionService` / `FallbackVisionService`:
+      Provider implementations (zero-thinking low-latency config on Gemini).
+
+Used By:
+    - `app/main.py` (`_get_vision`), `app/telephony/mms_routes.py`, and
+      `app/api/dashboard_routes.py`.
+"""
 
 import base64
 import json

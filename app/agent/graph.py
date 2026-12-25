@@ -1,4 +1,33 @@
-"""Deterministic LangGraph StateGraph orchestrator with GR-01..GR-05 enforcement."""
+"""Deterministic 4-Node LangGraph Workflow Orchestrator (`GR-01`–`GR-05`).
+
+Purpose:
+    Executes every spoken caller turn through a deterministic LangGraph `StateGraph`
+    (`guardrail_router` -> `agent_node` <-> `tool_gate` -> `finalize_node`). Enforces
+    safety triage, hard verification gates, anti-repeat tool limits, silent parallel
+    hedged LLM retries (beating tail latency spikes), and forbidden-output filtering.
+
+Entry Point(s):
+    - `ClaimWorkflowOrchestrator.run_turn(state, user_text, on_token=...)`: Main
+      per-turn entry point called from `/ws` in `app/main.py`.
+    - `ClaimWorkflowOrchestrator.persist_dropped_draft_if_needed(state)`: Saves an
+      incomplete intake as a resumable `draft` claim on mid-call hang-up (`J6`).
+
+Important Classes & Functions:
+    - `detect_emergency_signal()` / `classify_initial_intent()`: Zero-latency Python
+      safety (`GR-01` Layer 1) and intent classifiers run before any LLM call.
+    - `_stage_directive_for(state)`: Translates current `ClaimStage` + DB state into
+      concise internal instructions for Sarah.
+    - `ClaimWorkflowOrchestrator`:
+      - `_guardrail_router()`: Deterministic pre-turn rule checks & stage routing.
+      - `_agent_node()` / `_run_hedged_turn()`: Streams LLM text/tool calls with 2.5s
+        silent hedged retry and `ContextVar` token forwarding to `/ws`.
+      - `_tool_gate()`: Executes stage-gated tools via `StageGatedToolRegistry`.
+      - `_finalize_node()`: Enforces `GR-03` forbidden cost/fault regex guard and
+        sanitizes `[[END_CALL]]` markers before updating conversation history.
+
+Used By:
+    - `app/main.py` (`conversation_relay_ws`) and `tests/test_milestone2_workflow.py`.
+"""
 
 import asyncio
 from collections.abc import Awaitable, Callable

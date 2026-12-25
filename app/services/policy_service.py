@@ -1,4 +1,27 @@
-"""Authoritative SQL policy, coverage limits, active date, vehicle, and role verification (FR-05, FR-15, FR-16, FR-17)."""
+"""Authoritative SQL Policy, Coverage, Active-Date, Vehicle & Role Verification Service.
+
+Purpose:
+    Performs deterministic SQL lookups against PostgreSQL/SQLite for policy status,
+    effective/expiration date coverage checks (`FR-16`), caller role authorization
+    (`FR-17`), multi-vehicle matching (`FR-15`), and cold-call sandbox provisioning.
+    Guarantees zero-hallucination verification of structured policy facts.
+
+Entry Point(s):
+    - `load_or_provision_caller_policy(session, caller_phone)`: Loads an existing
+      policy by caller phone or auto-provisions a 2-vehicle judge demo policy (`FR-05`).
+
+Important Functions:
+    - `get_policy_by_id()` / `get_active_vehicles()` / `get_policy_coverages()`:
+      Structured SQL fetchers for policy metadata, vehicles, and dollar limits/deductibles.
+    - `match_active_vehicle(vehicles, query)`: Matches spoken vehicle hints (year,
+      make, model, VIN last 4) to an active insured vehicle.
+    - `evaluate_policy_in_force(policy, vehicle, incident_date)`: Deterministically
+      verifies policy active status and coverage date range against the incident date.
+    - `update_participant_name()`: Saves the caller's stated name on demo policies.
+
+Used By:
+    - `app/agent/tool_registry.py` and `app/services/claim_service.py`.
+"""
 
 from datetime import date
 import re

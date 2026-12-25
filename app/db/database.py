@@ -1,4 +1,27 @@
-"""Async SQLAlchemy engine factory supporting SQLite (local/tests) and PostgreSQL + pgvector (Railway)."""
+"""Async SQLAlchemy Database Engine & Session Lifecycle Manager.
+
+Purpose:
+    Manages the async SQLAlchemy 2.0 connection engine and transactional sessions,
+    supporting zero-setup local SQLite (`sqlite+aiosqlite`) as well as production
+    Railway PostgreSQL (`postgresql+psycopg`) + `pgvector` via `DATABASE_URL`.
+
+Entry Point(s):
+    - `Database(database_url)`: Creates engine & `async_sessionmaker` (uses
+      `StaticPool` for `:memory:` SQLite tests).
+
+Important Functions & Methods:
+    - `normalize_database_url(url)`: Rewrites standard `postgres://` / `postgresql://`
+      URLs to SQLAlchemy's async `postgresql+psycopg://` driver automatically.
+    - `Database.init_db()`: Enables `pgvector` (on Postgres), creates missing ORM
+      tables (`Base.metadata.create_all`), and runs idempotent baseline seeding.
+    - `Database.session()`: Async context manager yielding an auto-committing /
+      auto-rollback `AsyncSession`.
+    - `Database.dispose()`: Cleanly shuts down the connection pool on app exit.
+
+Used By:
+    - `app/main.py` (`_ensure_db`), `app/agent/tool_registry.py`,
+      `app/telephony/mms_routes.py`, `app/api/dashboard_routes.py`, and tests.
+"""
 
 from contextlib import asynccontextmanager
 from pathlib import Path

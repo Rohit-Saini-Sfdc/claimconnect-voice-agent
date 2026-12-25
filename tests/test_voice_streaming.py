@@ -1,4 +1,21 @@
-"""Tests for Step 4.3: streaming Sarah, hedged retries, prompt coalescing, and playback-aware silence guard."""
+"""Milestone 1 Automated Test Suite — Streaming Voice, Barge-In, Hedged Retry & SilenceGuard.
+
+Purpose:
+    Offline pytest suite verifying Twilio `/health`, `/twiml`, and `/ws` Conversation
+    Relay mechanics using a deterministic `FakeStreamingLLM` (no external network calls).
+
+Key Test Coverage:
+    - Token streaming, `[[END_CALL]]` clean hang-up, and blocking premature disconnect
+      when Sarah's reply ends with a question.
+    - Mid-speech barge-in (`interrupt`) history truncation to only what the caller heard.
+    - Playback-aware `SilenceGuard` check-ins, history syncing, and cancellation on speech.
+    - 2.5s silent hedged retry beating stalled primary streams without filler words.
+    - Utterance coalescing, fragment debounce, user-turn merging, and ignoring `"Hello?"`
+      check-ins while a response is already generating.
+
+Run Command:
+    `.venv/bin/python -m pytest tests/test_voice_streaming.py -v`
+"""
 
 import asyncio
 from collections.abc import AsyncIterator

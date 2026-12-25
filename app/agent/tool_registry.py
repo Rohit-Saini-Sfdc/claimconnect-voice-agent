@@ -1,4 +1,32 @@
-"""Stage-gated deterministic Python tool registry enforcing GR-01 through GR-05."""
+"""Stage-Gated Deterministic Tool Registry (`GR-01`–`GR-05`).
+
+Purpose:
+    Controls which backend tools the LLM is allowed to see and invoke at each stage
+    of a call, and enforces security/compliance invariants directly in Python handlers
+    (never relying on prompts alone).
+
+Entry Point(s):
+    - `allowed_tools_for_state(state) -> list[ToolSpec]`: Returns only the subset of
+      tools permitted for the caller's current verification status and `ClaimStage`.
+    - `StageGatedToolRegistry.execute(tool_name, args, state)`: Validates tool
+      permission and executes the corresponding async DB/service handler.
+
+Important Classes & Methods:
+    - `GuardrailBlockedError`: Raised if an unsafe or unverified call attempts to
+      invoke a restricted tool.
+    - `StageGatedToolRegistry`:
+      - Safety (`GR-01` Layer 2): `_tool_trigger_safety_escalation`
+      - Auth (`GR-02`): `_tool_send_verification_otp`, `_tool_verify_caller_code`
+      - Policy & RAG (`GR-05`): `_tool_get_policy_summary`, `_tool_search_policy_wording`
+      - Claims & Intake (`FR-14`–`FR-17`, `GR-04`): `_tool_get_claim_status`,
+        `_tool_resolve_draft_decision`, `_tool_select_vehicle`,
+        `_tool_record_incident_details`, `_tool_record_photo_decision`,
+        `_tool_resolve_duplicate_claim`, `_tool_submit_claim`,
+        `prepare_server_summary_digest`, `check_duplicates_for_state`.
+
+Used By:
+    - `app/agent/graph.py` (`_agent_node` and `_tool_gate`).
+"""
 
 from datetime import date
 from typing import Any

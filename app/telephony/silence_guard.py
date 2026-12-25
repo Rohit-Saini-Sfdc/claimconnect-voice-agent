@@ -1,4 +1,28 @@
-"""Bounded anti-loop silence guard & post-wrap-up auto-disconnect (FR-13)."""
+"""Playback-Aware Anti-Loop Silence Guard & Auto-Disconnect Timer (`FR-13`).
+
+Purpose:
+    Prevents awkward infinite re-prompting loops or dead phone lines during silence.
+    Delays timers by Sarah's estimated TTS playback duration so she never interrupts
+    herself, sends at most two warm check-ins (+15s, +15s), and gracefully ends the
+    call after continued silence or 10s of post-wrap-up silence.
+
+Entry Point(s):
+    - `SilenceGuard(...)`: Instantiated per call inside `app/main.py` (`/ws`).
+
+Important Functions & Methods:
+    - `estimate_tts_playback_sec(text)`: Estimates Twilio TTS speaking duration
+      (`len(text)/13.0 + 1.5s`) before starting the silence countdown.
+    - `SilenceGuard.arm(wrapup=False, spoken_text="")`: Starts normal check-in timer
+      or short post-wrap-up disconnect timer.
+    - `SilenceGuard.cancel()`: Cancels any active timer when caller speaks, presses
+      DTMF, or texts an MMS photo.
+    - `SilenceGuard._emit_checkin()`: Speaks check-in text and logs it into LLM
+      history so replies like "Yeah, I'm here" are understood in context.
+
+Used By:
+    - `app/main.py` (`/ws`), `app/telephony/call_registry.py` (via callbacks), and
+      `tests/test_voice_streaming.py`.
+"""
 
 import asyncio
 from collections.abc import Awaitable, Callable

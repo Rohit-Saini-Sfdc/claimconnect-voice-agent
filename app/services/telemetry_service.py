@@ -1,4 +1,26 @@
-"""Real-time Dashboard SSE EventBus and per-call TelemetryCollector (DR-01, DR-07)."""
+"""Live Dashboard SSE EventBus & Per-Call Telemetry / Cost Collector (`DR-01`, `DR-07`).
+
+Purpose:
+    Handles two real-time observability responsibilities: (1) fanning out live call,
+    photo, claim, and metric events to connected Adjuster Dashboard browsers over
+    Server-Sent Events (SSE), and (2) tracking per-call TTFT latency, interruptions,
+    tool success/failure counts, token estimates, and USD cost in `CallTelemetry`.
+
+Entry Point(s):
+    - `DashboardEventBus` (`publish`, `subscribe`): In-memory async pub/sub powering
+      `GET /api/events/stream`.
+    - `CallMetricsTracker`: Per-call accumulator instantiated on `/ws` `setup`.
+
+Important Functions & Methods:
+    - `estimate_cost_usd()` / `estimate_tokens_from_text()`: Computes per-call cost
+      from `MODEL_PRICING_PER_1M` rates.
+    - `CallMetricsTracker.record_turn()` / `record_interruption()` / `persist(db)`:
+      Updates rolling metrics and upserts `CallTelemetry` rows in DB.
+    - `list_recent_telemetry(session)`: Queries recent call metrics for Dashboard `DR-07`.
+
+Used By:
+    - `app/main.py`, `app/telephony/mms_routes.py`, and `app/api/dashboard_routes.py`.
+"""
 
 import asyncio
 from collections.abc import AsyncIterator

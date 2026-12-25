@@ -1,4 +1,28 @@
-"""Live Adjuster Review Dashboard REST & SSE API routes (DR-01 through DR-07)."""
+"""Live Adjuster Review Dashboard REST & SSE API Routes (`DR-01`–`DR-07`).
+
+Purpose:
+    Serves the single-page Adjuster Dashboard UI and all JSON/SSE endpoints powering
+    live call monitoring, claim/draft/callback queues, photo & `GR-01`–`GR-05` audit
+    inspection, 1-click adjuster status toggles (reflected immediately on Call #2),
+    direct photo upload testing, and live call telemetry/cost tables.
+
+Entry Point(s):
+    - `build_dashboard_router(...) -> APIRouter`: Mounted on the FastAPI app in `app/main.py`.
+
+Mounted Endpoints:
+    - `GET /` — Serves `app/static/dashboard.html`.
+    - `GET /api/config` — Public hotline number, fallback demo PIN, and model metadata (`DR-06`).
+    - `GET /api/events/stream` — Real-time Server-Sent Events (SSE) stream (`DR-01`).
+    - `GET /api/claims` — Live active calls, claims, drafts, and callback queues (`DR-02`).
+    - `GET /api/claims/{claim_id}` — Full claim detail, vehicles, coverages, photos,
+      and `GR-01`–`GR-05` audit trail (`DR-03`, `DR-04`).
+    - `PATCH /api/claims/{claim_id}/status` — 1-click adjuster status update (`DR-05`).
+    - `GET /api/photos/{photo_id}` / `POST /api/photos/upload` — Serve & upload evidence photos.
+    - `GET /api/telemetry` — Per-call TTFT, token, tool, and cost metrics (`DR-07`).
+
+Used By:
+    - `app/main.py` (mounts router) and `app/static/dashboard.html` (browser frontend).
+"""
 
 from datetime import datetime, timezone
 import json

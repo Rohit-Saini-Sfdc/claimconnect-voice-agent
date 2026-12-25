@@ -1,4 +1,20 @@
-"""Milestone 3 tests: Mid-call MMS photo bridge, GR-03 Vision, Adjuster Dashboard + 1-click status, Mem0, SMS fallback, and Telemetry."""
+"""Milestone 3 Automated Test Suite — Mid-Call MMS Vision, Dashboard, Mem0 & Telemetry.
+
+Purpose:
+    Offline pytest suite verifying Milestone 3's cross-channel telephony bridge,
+    Adjuster Dashboard REST/SSE endpoints, cross-call memory, SMS fallback, and telemetry.
+
+Key Test Coverage:
+    - Mid-call `POST /mms` photo bridge: `< 1s` anti-dead-air filler over `/ws`,
+      `GR-03` observable-only Vision summary, `GR-04` digest invalidation, and audit logging.
+    - `GR-02` protection blocking mid-call MMS attachment when caller is not yet verified.
+    - End-to-end 2-call judge flow: Call #1 -> out-of-call MMS -> 1-click Dashboard status
+      toggle (`PATCH /api/claims/{id}/status`) -> Call #2 live status + Mem0 memory + telemetry.
+    - Best-effort outbound SMS receipt gracefully handling Twilio A2P Error `30034`.
+
+Run Command:
+    `.venv/bin/python -m pytest tests/test_milestone3_mms_dashboard_mem0.py -v`
+"""
 
 import asyncio
 from collections.abc import AsyncIterator

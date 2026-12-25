@@ -1,4 +1,20 @@
 <!DOCTYPE html>
+<!--
+  ClaimConnect AI — Live Adjuster Review Dashboard (DR-01 through DR-07)
+
+  Purpose:
+    Zero-build single-page adjuster & judge console served at `GET /`. Displays live
+    in-progress calls, real-time transcripts, submitted claims, drafts, human callbacks,
+    MMS damage photos with GR-03 observations, GR-01..GR-05 audit trails, 1-click claim
+    status toggles (reflected immediately on Call #2), and collapsible call telemetry.
+
+  API & Streaming Entry Points Used:
+    - `EventSource('/api/events/stream')`: Subscribes to live SSE updates with a 400ms
+      `scheduleRefresh()` debounce throttle.
+    - `GET /api/config`, `GET /api/claims`, `GET /api/claims/{id}`, `GET /api/telemetry`
+    - `PATCH /api/claims/{id}/status`: 1-click adjuster status transition (`in_review`, etc.)
+    - `POST /api/photos/upload`: Direct judge/tester damage photo upload bridge.
+-->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />

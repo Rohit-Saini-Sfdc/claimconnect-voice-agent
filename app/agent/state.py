@@ -1,4 +1,27 @@
-"""Canonical 18-stage LangGraph state definition for ClaimConnect Voice Agent."""
+"""Canonical 18-Stage LangGraph State Schema for ClaimConnect Voice Agent.
+
+Purpose:
+    Defines the complete call-stage enum (`ClaimStage`), the typed state dictionary
+    (`ClaimAgentState`) passed between LangGraph nodes on every turn, and helpers to
+    initialize fresh call state or compute remaining required FNOL intake fields.
+
+Entry Point(s):
+    - `initial_call_state(call_sid, caller_phone) -> ClaimAgentState`: Builds the
+      starting state dictionary when a new call connects on `/ws`.
+
+Important Classes & Functions:
+    - `ClaimStage(str, Enum)`: All 18 deterministic FNOL workflow stages (from
+      `GREETING_AND_INTENT` and `SAFETY_TRIAGE` through `CONFIRMATION_READBACK`,
+      `CLAIM_SUBMIT`, and `WRAP_UP`).
+    - `ClaimAgentState(TypedDict)`: Holds verification flags, policy/vehicle context,
+      incident details, draft/duplicate IDs, photo status, `GR-04` confirmation digest,
+      Mem0 `memory_context`, conversation `history`, and per-turn tool tracking.
+    - `missing_incident_fields(state)`: Returns required FNOL fields still missing.
+
+Used By:
+    - `app/agent/graph.py`, `app/agent/prompts.py`, `app/agent/tool_registry.py`,
+      `app/telephony/call_registry.py`, and `app/main.py`.
+"""
 
 from enum import Enum
 from typing import Any, TypedDict

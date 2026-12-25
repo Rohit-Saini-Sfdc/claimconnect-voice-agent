@@ -1,4 +1,19 @@
-"""Guardrail audit logging and human callback persistence."""
+"""Compliance Audit Logging & Human Callback Persistence Service.
+
+Purpose:
+    Provides clean database write helpers to record deterministic `GR-01`–`GR-05`
+    guardrail audit events (visible on the Live Adjuster Dashboard) and persist
+    callback requests when a caller hits auth lockout, unauthorized role, or safety
+    escalation.
+
+Entry Point(s):
+    - `log_guardrail_event(session, call_sid, guardrail_id, outcome, summary, claim_id=None)`
+    - `create_callback_request(session, call_sid, caller_phone, reason, notes)`
+
+Used By:
+    - `app/agent/tool_registry.py`, `app/agent/graph.py`, and
+      `app/telephony/mms_routes.py`.
+"""
 
 from sqlalchemy.ext.asyncio import AsyncSession
 

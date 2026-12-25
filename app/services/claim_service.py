@@ -1,4 +1,31 @@
-"""Claim drafts, duplicate detection, natural date parsing, confirmation digests, and submission."""
+"""FNOL Claim Lifecycle, Natural Date Parsing, Drafts, Duplicates & `GR-04` Digests.
+
+Purpose:
+    Implements all authoritative claim write/query logic: natural-language date
+    normalization, resumable dropped-call drafts (`J6`), duplicate-accident detection
+    (`FR-14`), 5-minute single-use SHA-256 confirmation digests (`GR-04`), and
+    sequential `CLM-XXXX` claim submission.
+
+Entry Point(s):
+    - `upsert_draft_claim()` / `find_open_draft()`: Create, update, and recover drafts.
+    - `create_confirmation_digest()` / `submit_verified_claim()`: Enforce `GR-04`
+      server-side confirmation matching before creating an official `CLM-XXXX` claim.
+
+Important Functions:
+    - `parse_natural_date()`: Parses spoken dates ("yesterday", "last Tuesday",
+      "March 5") into ISO dates and rejects future dates.
+    - `normalize_incident_type()` / `normalize_location()`: Canonicalizes intake fields
+      for reliable duplicate matching.
+    - `format_spoken_claim_number()` / `next_claim_number()`: Generates sequential
+      `CLM-1001+` IDs and TTS-friendly read-back strings.
+    - `compute_summary_digest()` / `build_canonical_summary_payload()` /
+      `invalidate_call_digests()`: Server-side `GR-04` digest hashing & invalidation.
+    - `find_potential_duplicates()` / `list_policy_claims()`: Duplicate & status lookups.
+
+Used By:
+    - `app/agent/tool_registry.py`, `app/agent/graph.py`, and
+      `app/telephony/mms_routes.py`.
+"""
 
 from datetime import date, datetime, timedelta, timezone
 import hashlib

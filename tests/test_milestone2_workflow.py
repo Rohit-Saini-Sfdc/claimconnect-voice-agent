@@ -1,4 +1,21 @@
-"""Milestone 2 tests: LangGraph state machine, deterministic GR-01..GR-05 guardrails, SQL policies, RAG, drafts, duplicates, and DTMF."""
+"""Milestone 2 Automated Test Suite — 18-Stage LangGraph, Guardrails (`GR-01`–`GR-05`) & DB.
+
+Purpose:
+    Offline pytest suite validating the full deterministic FNOL workflow end-to-end
+    over an in-memory SQLite database and scripted tool-calling LLM (`ScriptedToolLLM`).
+
+Key Test Coverage:
+    - Natural spoken date parsing and future-date rejection.
+    - `GR-01` hybrid safety escalation (Layer 1 regex + Layer 2 LLM `trigger_safety_escalation`).
+    - `GR-02` hard auth gate, DTMF keypad verification, and 3-attempt lockout callback.
+    - `FR-15`/`FR-16`/`FR-17`: Auto-provisioned 2-vehicle selection, lapsed policy
+      `coverage_review` status, and unauthorized `listed_driver` block.
+    - `GR-03` forbidden repair-cost output guard, `GR-04` SHA-256 confirmation digest,
+      `GR-05` SQL + RAG grounding, `FR-14` duplicate detection, and `J6` draft recovery.
+
+Run Command:
+    `.venv/bin/python -m pytest tests/test_milestone2_workflow.py -v`
+"""
 
 import asyncio
 from collections.abc import AsyncIterator

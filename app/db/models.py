@@ -1,4 +1,28 @@
-"""Authoritative relational ORM models (PostgreSQL + SQLite compatible)."""
+"""Authoritative Relational SQLAlchemy ORM Models (11 Normalized Tables).
+
+Purpose:
+    Defines the single source of truth schema for policies, coverages, authorized
+    participants, vehicles, policy RAG chunks, claims, single-use confirmation
+    digests, MMS photo evidence, guardrail audit logs, callbacks, and call telemetry.
+    Fully portable across local SQLite and production Railway PostgreSQL.
+
+Entry Point(s):
+    - `Base`: SQLAlchemy `DeclarativeBase` used by `Database.init_db()` to create tables.
+
+Important Model Classes:
+    - `Policy`, `PolicyCoverage`, `PolicyParticipant`, `Vehicle` (`display_name()`):
+      Authoritative policy status, effective/expiration dates, dollar limits,
+      deductibles, driver roles (`can_manage_claims`), and covered vehicles.
+    - `PolicyDocChunk`: Grounded policy clause passages + cached JSON/vector embeddings.
+    - `Claim`, `ConfirmationDigest`, `PhotoEvidence`: FNOL drafts/claims (`CLM-XXXX`),
+      5-minute single-use `GR-04` SHA-256 confirmation digests, and `GR-03` photo metadata.
+    - `GuardrailAuditEvent`, `CallbackRequest`, `CallTelemetry`: Compliance logs,
+      human escalation callbacks, and per-call latency/token/cost records.
+
+Used By:
+    - `app/db/database.py`, `app/db/seed.py`, `app/services/*`,
+      `app/telephony/mms_routes.py`, and `app/api/dashboard_routes.py`.
+"""
 
 from datetime import date, datetime, timezone
 import uuid

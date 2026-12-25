@@ -1,4 +1,23 @@
-"""Application configuration loaded from environment / .env."""
+"""Centralized Application Configuration & Environment Loader.
+
+Purpose:
+    Loads runtime settings from environment variables / `.env` into an immutable
+    `Settings` dataclass so every module reads consistent API keys, model IDs,
+    database URLs, telephony timeouts, and feature toggles.
+
+Entry Point(s):
+    - `load_settings() -> Settings`: Parses env vars with safe defaults.
+
+Important Classes & Functions:
+    - `Settings` (`@dataclass(frozen=True)`): Read-only config container covering
+      LLM/Vision/Embedding providers, Twilio credentials & Verify SID, Mem0 Cloud
+      API key, SQLite/PostgreSQL `DATABASE_URL`, storage paths, and latency/silence
+      tuning knobs (`ttft_hedge_sec`, `prompt_debounce_sec`, `silence_checkin_sec`).
+
+Used By:
+    - `app/main.py`, `app/agent/*`, `app/db/database.py`, `app/services/*`,
+      `app/telephony/*`, and `app/api/dashboard_routes.py`.
+"""
 
 from dataclasses import dataclass
 import os

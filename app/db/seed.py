@@ -1,4 +1,28 @@
-"""Seed standard policy wording chunks (RAG), QA personas, and cold-call judge auto-provisioning."""
+"""Idempotent Baseline Seeder & Cold-Call Judge Auto-Provisioning.
+
+Purpose:
+    Seeds starter RAG policy clauses and QA edge-case personas on startup, and
+    auto-provisions a realistic 2-vehicle sandbox policy whenever an unrecognized
+    judge or tester passes verification so cold calls work with zero pre-registration.
+
+Entry Point(s):
+    - `seed_baseline_data(session)`: Runs once idempotently during `Database.init_db()`.
+    - `provision_demo_policy_for_caller(session, caller_phone)`: Auto-creates a live
+      active 2-vehicle policy (`2023 Honda Accord`, `2021 Subaru Outback` + 7 standard
+      coverages) for new verified callers (`FR-05`).
+
+Important Functions & Seeded Personas:
+    - `normalize_phone()` / `mask_phone()`: E.164 normalization and PII-safe masking.
+    - `_standard_coverages()`: Creates all 7 standard auto coverage rows (collision,
+      comprehensive, liability BI/PD, rental, roadside towing, uninsured motorist).
+    - QA Persona `POL-90001` (`+15550009001`): Lapsed policy (`FR-16` coverage review).
+    - QA Persona `POL-90002` (`+15550009002`): Unauthorized `listed_driver` (`FR-17`).
+    - 6 shared `PolicyDocChunk` clauses (`policy_id=None`) for `GR-05` policy Q&A.
+
+Used By:
+    - `app/db/database.py`, `app/services/policy_service.py`, and phone helpers across
+      `app/main.py`, `app/telephony/*`, and `app/api/dashboard_routes.py`.
+"""
 
 from datetime import date, timedelta
 import hashlib

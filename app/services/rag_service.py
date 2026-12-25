@@ -1,4 +1,26 @@
-"""Policy wording RAG service with strict grounding threshold (GR-05)."""
+"""Tenant-Isolated Policy Wording RAG Service (`GR-05`).
+
+Purpose:
+    Answers unstructured policy wording questions (exclusions, rental rules, glass
+    coverage, hit-and-run clauses) using semantic search over `PolicyDocChunk` rows,
+    strictly filtered to the verified caller's `policy_id` (plus shared clauses) and
+    guarded by a cosine similarity floor (`>= 0.72` or `NO_MATCHING_CLAUSE`).
+
+Entry Point(s):
+    - `PolicyRAGService(settings).search_policy_wording(session, policy_id, query)`:
+      Returns grounded matching clauses or `NO_MATCHING_CLAUSE` so Sarah never invents
+      policy terms.
+
+Important Classes & Functions:
+    - `PolicyRAGService._embed_batch()`: Batch-embeds the query and any uncached
+      chunks in a single `gemini-embedding-001` API call and caches vectors in DB.
+    - `_cosine_similarity()`: Exact vector similarity scoring between query and chunks.
+    - `_tokenize_keywords()` / `_lexical_similarity()`: Deterministic offline fallback
+      when running unit tests without a live Gemini API key.
+
+Used By:
+    - `app/agent/tool_registry.py` (`_tool_search_policy_wording`).
+"""
 
 import json
 import logging

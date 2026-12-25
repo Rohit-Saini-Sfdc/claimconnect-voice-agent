@@ -1,4 +1,25 @@
-"""Twilio REST helpers: X-Twilio-Signature validation and best-effort SMS claim receipts (FR-12)."""
+"""Twilio Security Validation & Best-Effort Outbound SMS Claim Receipts (`FR-12`).
+
+Purpose:
+    Encapsulates outbound Twilio REST helpers: webhook `X-Twilio-Signature`
+    verification and non-blocking SMS claim confirmation receipts that never crash
+    or block a live call if carrier A2P 10DLC filtering (Error 30034) is active.
+
+Entry Point(s):
+    - `validate_twilio_request(auth_token, url, params, signature) -> bool`
+    - `send_claim_receipt_sms(settings, to_phone, claim_number, claim_status) -> SmsReceiptResult`
+
+Important Classes & Functions:
+    - `SmsReceiptResult`: Structured outcome (`sent`, `failed_a2p`, `skipped_unconfigured`,
+      `failed`) persisted onto `Claim.sms_receipt_status`.
+    - `validate_twilio_request()`: Wraps `twilio.request_validator.RequestValidator`.
+    - `send_claim_receipt_sms()`: Sends claim receipt via Twilio Messages API on a
+      background thread (`asyncio.to_thread`) and maps Error `30034` cleanly.
+
+Used By:
+    - `app/main.py` (`_dispatch_best_effort_sms_receipt`) and
+      `app/telephony/mms_routes.py` (webhook signature check).
+"""
 
 import asyncio
 from dataclasses import dataclass

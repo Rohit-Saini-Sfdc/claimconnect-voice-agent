@@ -1,4 +1,27 @@
-"""Hybrid Twilio Verify SMS OTP + demo fallback PIN verification (FR-04, GR-02)."""
+"""Hybrid Caller Identity Verification Service (`FR-04`, `GR-02`).
+
+Purpose:
+    Verifies caller identity before unlocking any policy or claim data. Uses Twilio
+    Verify v2 SMS OTP when configured (`TWILIO_VERIFY_SERVICE_SID`) and gracefully
+    supports deterministic fallback demo PIN verification (`2468` or caller phone's
+    last 4 digits) when Verify is not configured or SMS cannot be delivered.
+
+Entry Point(s):
+    - `VerificationService(settings).send_otp(caller_phone) -> SendOtpResult`
+    - `VerificationService(settings).check_code(caller_phone, raw_input) -> VerifyCodeResult`
+
+Important Classes & Functions:
+    - `extract_digits(raw_text)`: Normalizes spoken number words ("two four six eight")
+      and DTMF strings into clean numeric verification codes.
+    - `VerificationService.twilio_verify_configured()`: Checks whether Twilio Account
+      SID, Auth Token, and Verify Service SID are all present.
+    - `VerificationService._valid_fallback_pins()`: Computes accepted demo/last-4 PINs.
+    - `SendOtpResult` / `VerifyCodeResult`: Structured outcome dataclasses.
+
+Used By:
+    - `app/agent/tool_registry.py` (`_tool_send_verification_otp`,
+      `_tool_verify_caller_code`).
+"""
 
 import asyncio
 from dataclasses import dataclass

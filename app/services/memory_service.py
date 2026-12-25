@@ -1,4 +1,26 @@
-"""Async cross-call caller memory via Mem0 Cloud REST API with resilient local fallback (DEC-05, NFR-04)."""
+"""Async Cross-Call Caller Memory Service (Mem0 Cloud + Local JSON Fallback).
+
+Purpose:
+    Retrieves returning-caller conversational preferences at call setup (within a
+    strict 1.5s non-blocking timeout) and saves concise post-call summaries in the
+    background after hang-up. Strictly excludes authoritative claim/policy status
+    (which always comes from SQL).
+
+Entry Point(s):
+    - `MemoryService(settings)` instantiated via `app/main.py` (`_get_memory()`).
+
+Important Functions & Methods:
+    - `phone_memory_key(phone)`: Hashes normalized E.164 phone numbers into an
+      anonymous SHA-256 Mem0 user key (`caller_<hash>`).
+    - `MemoryService.search_caller_memory(phone, timeout_sec=1.5)`: Queries Mem0
+      Cloud REST API (`api.mem0.ai/v1/memories/search/`) when `MEM0_API_KEY` is set,
+      or falls back cleanly to `./data/caller_memory.json`.
+    - `MemoryService.save_call_memory(phone, summary_lines)`: Persists post-call
+      conversational takeaways to Mem0 Cloud and/or the local fallback file.
+
+Used By:
+    - `app/main.py` (call `setup` lookup and post-disconnect background save).
+"""
 
 import asyncio
 from datetime import datetime, timezone

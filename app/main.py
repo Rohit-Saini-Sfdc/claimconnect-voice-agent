@@ -1,4 +1,30 @@
-"""Milestone 3 — ClaimConnect Voice Agent: LangGraph + MMS Vision + Live Adjuster Dashboard + Mem0."""
+"""ClaimConnect Voice Agent — FastAPI Application & Conversation Relay Entry Point.
+
+Purpose:
+    Main web server hosting Twilio voice webhooks, the bidirectional Conversation
+    Relay WebSocket loop (/ws), mid-call MMS router, and Live Adjuster Dashboard.
+    Manages per-call utterance coalescing, barge-in interrupts, DTMF keypad PIN
+    buffering, playback-aware silence timeouts, live telemetry, and cross-call
+    Mem0 memory hooks.
+
+Entry Point(s):
+    - `app` (FastAPI ASGI app, run via `uvicorn app.main:app`)
+    - `GET /health` — Health & active runtime metadata probe
+    - `POST /twiml` — Returns Conversation Relay TwiML connecting Twilio to `/ws`
+    - `WSS /ws` (`conversation_relay_ws`) — Real-time per-call voice event loop
+
+Important Helpers & Lifecycle:
+    - `lifespan()`: Initializes DB/seed data on startup and disposes cleanly on shutdown.
+    - `_compute_debounce_sec()` / `_is_checkin_utterance()`: Utterance coalescing and
+      protection against mid-generation "Hello?" check-in cancellations.
+    - `_dispatch_best_effort_sms_receipt()`: Non-blocking post-submission SMS receipt
+      (gracefully handles Twilio A2P Error 30034).
+    - `_get_settings()`, `_ensure_db()`, `_get_llm()`, `_get_vision()`, `_get_memory()`,
+      `_get_call_registry()`, `_get_event_bus()`: Lazy singleton service providers.
+
+Used By:
+    - Uvicorn / Railway server runtime, Twilio Voice webhooks, and pytest suites.
+"""
 
 import asyncio
 from collections.abc import AsyncIterator

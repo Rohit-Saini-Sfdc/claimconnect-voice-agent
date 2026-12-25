@@ -1,4 +1,27 @@
-"""Model-agnostic async streaming LLM & tool-calling factory (Gemini default; OpenAI / Anthropic swap)."""
+"""Model-Agnostic Async Streaming LLM & Native Tool-Calling Factory.
+
+Purpose:
+    Provides one uniform streaming contract (`VoiceLLMClient`) across Gemini, OpenAI,
+    and Anthropic so models can be swapped via `.env` (`LLM_PROVIDER`, `VOICE_MODEL`)
+    without touching LangGraph or telephony code.
+
+Entry Point(s):
+    - `build_voice_llm(settings) -> VoiceLLMClient`: Instantiates the configured
+      provider adapter (defaults to `GeminiVoiceClient` on `gemini-3.1-flash-lite`).
+
+Important Classes & Functions:
+    - `ToolSpec` / `TurnEvent`: Provider-neutral tool declaration and streaming event
+      dataclasses (`kind="text"` or `kind="tool_call"`).
+    - `VoiceLLMClient` (Protocol): Defines `stream_turn(messages, system_prompt, tools)`
+      and `stream_reply(messages, system_prompt)`.
+    - `GeminiVoiceClient`: Active default using `google-genai` async streaming with
+      `thinking_level="minimal"` and disabled automatic function calling (AFC).
+    - `OpenAIVoiceClient` / `AnthropicVoiceClient`: Lazy-imported drop-in adapters.
+    - `_merge_consecutive_messages()`: Merges adjacent same-role turns cleanly.
+
+Used By:
+    - `app/main.py` (`_get_llm`) and `app/agent/graph.py` (`_run_hedged_turn`).
+"""
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field

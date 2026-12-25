@@ -1,4 +1,28 @@
-"""Inbound MMS webhook (/mms) and shared mid-call / out-of-call photo evidence processor (FR-07, GR-03)."""
+"""Inbound MMS Webhook (`POST /mms`) & Shared Mid-Call / Out-of-Call Photo Bridge.
+
+Purpose:
+    Receives Twilio MMS image webhooks during or after a call, downloads media
+    securely, enforces `GR-02` auth and size/count limits, runs observable-only
+    `GR-03` Vision analysis, persists `PhotoEvidence`, invalidates stale `GR-04`
+    digests, injects photo facts into the live call state (without resetting context),
+    and emits Dashboard SSE updates.
+
+Entry Point(s):
+    - `build_mms_router(...) -> APIRouter`: Mounts `POST /mms` on the FastAPI app.
+    - `process_inbound_photo(...)`: Shared photo pipeline also reused by the
+      Dashboard's direct upload endpoint (`POST /api/photos/upload`).
+
+Important Functions:
+    - `download_twilio_media(url, settings)`: Fetches MMS image bytes using Twilio
+      Basic Auth while following Twilio's 307 redirect to S3.
+    - `process_inbound_photo(...)`: Sends `< 1s` anti-dead-air TTS filler on active
+      verified calls, saves image to `PHOTO_STORAGE_DIR`, runs Vision, updates DB &
+      live `session.state["history"]`, speaks summary over `/ws`, and publishes SSE.
+
+Used By:
+    - `app/main.py` (mounts router) and `app/api/dashboard_routes.py` (reuses
+      `process_inbound_photo`).
+"""
 
 from datetime import datetime, timezone
 import json

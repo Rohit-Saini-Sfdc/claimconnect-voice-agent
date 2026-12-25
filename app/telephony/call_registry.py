@@ -1,4 +1,25 @@
-"""ActiveCallRegistry bridging live /ws voice calls with inbound /mms photo webhooks."""
+"""In-Memory Active Call Directory Bridging `/ws` Voice, `/mms` Photos & Dashboard.
+
+Purpose:
+    Tracks all currently active Conversation Relay calls inside the FastAPI process
+    so separate HTTP endpoints (`POST /mms`, `/api/*`) can locate a live call by
+    phone number or `call_sid`, inject photo context into its shared LangGraph state,
+    and push spoken TTS updates straight down the open WebSocket.
+
+Entry Point(s):
+    - `ActiveCallRegistry`: Process-wide registry accessed via `app/main.py`
+      (`_get_call_registry()`).
+
+Important Classes & Methods:
+    - `LiveCallSession`: Per-call runtime handle holding `call_sid`, normalized phone,
+      shared `state`, rolling `transcript`/`photos`, and WebSocket/silence callbacks
+      (`send_text`, `cancel_silence`, `arm_silence`, `to_dashboard_dict()`).
+    - `ActiveCallRegistry`: `register()`, `unregister()`, `get_by_sid()`,
+      `get_by_phone()`, `list_active()`, `clear()`.
+
+Used By:
+    - `app/main.py`, `app/telephony/mms_routes.py`, and `app/api/dashboard_routes.py`.
+"""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
