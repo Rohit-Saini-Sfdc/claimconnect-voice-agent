@@ -74,22 +74,50 @@ On a standard single-leg phone call, merging a 3rd person on a mobile phone send
   3. **Strict query filter (`app/services/rag_service.py`):** Every search filters strictly to `policy_id == verified_caller_policy_id OR policy_id IS NULL` — guaranteeing RAG searches only that caller's endorsements plus the shared base form, and can never leak another policyholder's terms.
 - **MCP:** **Not required in V1** (`DEC-04`). Direct Python tools behind our stage-gated registry are faster, simpler, and enforce hard security/stage gates cleanly.
 
-#### Q10: Why Google Gemini 4 (`gemini-4-hydrogen` & `gemini-embedding-001`) as default instead of only OpenAI or Claude?
+#### Q10: How does Policy RAG work end-to-end (chunking, embedding, database storage, and live retrieval)?
+Our RAG pipeline (`app/services/rag_service.py`) is built to be fast during phone calls, zero-dependency locally, and strictly grounded (`GR-05`):
+
+1. **Chunking Strategy (Clause-Level Semantic Chunks):**
+   - Policy prose is split by **meaningful contract clause** (`section_title` + `content`), not fixed character counts — so deductibles, limits, or exclusions are never cut in half.
+   - Startup seeds 6 shared carrier clauses in `app/db/seed.py` (`STANDARD_POLICY_CHUNKS`: Collision, Comprehensive/Glass, Rental Reimbursement, Roadside/Towing, Uninsured Motorist/Hit-and-Run, General Exclusions). Customer-specific endorsements/riders are inserted as additional chunks tagged with that customer's `policy_id`.
+
+2. **Embedding Model & Caching (`gemini-embedding-001`):**
+   - Controlled by `EMBEDDING_MODEL=gemini-embedding-001` in `app/config.py` via `google-genai`'s async `client.aio.models.embed_content(...)`.
+   - **Lazy single-batch caching:** On the first RAG query, `rag_service.py` embeds the caller's query **plus** any un-embedded chunks together in **one single batch HTTP call**, then saves each chunk's vector into `embedding_json` in the database. Every subsequent call only embeds the caller's 1 short question (~200ms).
+   - **Offline fallback:** In unit tests / CI with no `GEMINI_API_KEY`, `rag_service.py` automatically falls back to a deterministic stop-word-filtered lexical similarity scorer (threshold `>= 0.25`) so tests run 100% offline.
+
+3. **Which Database Stores the Embeddings:**
+   - Stored directly inside our **existing relational database** in the **`policy_doc_chunks`** table (`app/db/models.py`) — no separate vector database (Pinecone/Chroma/Weaviate) required:
+     - **Local dev & tests:** SQLite (`data/claimconnect.db` via `sqlite+aiosqlite`).
+     - **Production (Railway):** Managed **PostgreSQL** (`postgresql+psycopg`), where `app/db/database.py` automatically enables `CREATE EXTENSION IF NOT EXISTS vector;` on startup so we can add a native `pgvector` HNSW index when scaling to large PDF libraries.
+   - **Table columns:** `chunk_id` (UUID PK), `policy_id` (nullable FK — `NULL` for shared base form, specific `policy_id` for per-customer riders), `section_title`, `content`, `embedding_json` (JSON float array).
+
+4. **When & How Retrieval Happens During a Live Call:**
+   - **Precondition (`GR-02` + `FR-17` + `GR-01`):** `search_policy_wording(query)` is **physically absent** from the LLM's tool list until the caller is verified, authorized (`can_manage_claims = True`), and safe.
+   - **When triggered:** Available at **any** verified stage (even mid-intake, e.g., caller asks *"Wait, does my policy cover hail or Uber driving?"*). Numeric questions (deductibles, limits, active dates) route to `get_policy_summary` (SQL); unstructured wording questions route to `search_policy_wording(query)` (RAG).
+   - **Retrieval & Grounding (`GR-05`):**
+     1. Filters SQL rows strictly to `policy_id == verified_policy_id OR policy_id IS NULL` (tenant isolation).
+     2. Computes cosine similarity between the query vector and each allowed chunk vector.
+     3. Returns the top `k = 2` passages scoring **`>= 0.72`**.
+     4. If nothing scores `>= 0.72` (e.g., *"racing on a private track"*), returns `{"found": false, "status": "NO_MATCHING_CLAUSE", "passages": []}` so Sarah states *"that detail isn't on file — your adjuster will confirm"* rather than guessing.
+     5. Writes a `GR-05` audit row to `guardrail_audit_events`, answers concisely, and resumes the caller's previous intake step automatically.
+
+#### Q11: Why Google Gemini 4 (`gemini-4-hydrogen` & `gemini-embedding-001`) as default instead of only OpenAI or Claude?
 `gemini-4-hydrogen` offers fast streaming time-to-first-token (critical for natural phone feel), built-in native vision for MMS photos, low cost for running 19-case evaluation suites, and official Twilio Conversation Relay starter support. `gemini-embedding-001` converts policy document chunks into vectors for `pgvector` RAG search. Better yet, our `llm_factory.py` is **model-agnostic** (`DEC-02`) — switching to OpenAI (`gpt-4.1`) or Claude (`claude-sonnet`) is a single environment variable change, letting us benchmark providers directly in LangSmith.
 
-#### Q11: What is Mem0, and how do we use it alongside PostgreSQL?
+#### Q12: What is Mem0, and how do we use it alongside PostgreSQL?
 **Mem0** (`mem0.ai`) is a dedicated **AI memory layer** that automatically extracts, stores, and retrieves long-term personal facts across separate conversations (like a caller's preferred name, recent incident context, or preference for PIN verification).
 - **How it works in ClaimConnect:** At call start (`setup`), we run a fast non-blocking Mem0 lookup (1.5s timeout) keyed by the caller's phone hash so Sarah can greet returning callers naturally (*"Welcome back, Jordan"*). After the call ends, a background task saves key takeaways to Mem0 so live turns never slow down.
 - **Boundary vs. Postgres:** Mem0 is for **conversational memory & personalization only** — **PostgreSQL** remains the sole authoritative source of truth for claim status (`CLM-XXXX`), policy dates/limits, and verification state (`DEC-05`).
 
-#### Q12: How do we guarantee Sarah won't sound scripted, force `YYYY-MM-DD`, loop on silence, or hang idle?
+#### Q13: How do we guarantee Sarah won't sound scripted, force `YYYY-MM-DD`, loop on silence, or hang idle?
 All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered in `03-TECH-DESIGN.md`:
 1. **Non-scripted speech:** Prompt bans tool narration (*"let me note that"*) and treats tool directives as internal guidance, not scripts.
 2. **Natural dates:** Accepts *"April 12th, 1985"*, *"yesterday"*, etc., normalized silently without ever asking for `YYYY-MM-DD`.
 3. **Anti-loop silence timer:** Server-side `silence_guard.py` waits patiently and sends at most 2 short varied check-ins (never repeating the full question) before saving a draft and cleanly disconnecting.
 4. **No post-result idle hang:** Immediately after sharing a claim number or status, `WRAP_UP` asks *"Is there anything else I can help with today?"* and sends Twilio `{"type": "end"}` on *"No"* or after 10s of silence.
 
-#### Q13: What does `GR` mean (`GR-01`–`GR-05`), and why does `GR-01` use Regex + a `trigger_safety_escalation` tool instead of only an LLM?
+#### Q14: What does `GR` mean (`GR-01`–`GR-05`), and why does `GR-01` use Regex + a `trigger_safety_escalation` tool instead of only an LLM?
 **GR** stands for **Guardrail Requirement** (from `01-FRD.md`, alongside `FR` = Functional, `DR` = Dashboard, `NFR` = Non-Functional):
 - **`GR-01`** Safety / 911 escalation first | **`GR-02`** Hard auth gate | **`GR-03`** No fault/cost/payout guesses | **`GR-04`** Verbal read-back + SHA-256 digest + explicit "yes" | **`GR-05`** Grounded SQL + RAG policy answers only.
 
@@ -101,7 +129,7 @@ For **`GR-01`**, we use a **two-layer hybrid defense-in-depth** design:
 
 ### 3. Infrastructure & Deployment
 
-#### Q14: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
+#### Q15: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
 - **Railway vs. Streamlit Community Cloud:** Streamlit Community Cloud only hosts lightweight Python UI apps (no custom FastAPI WebSockets, no Postgres DB, sleeps when idle). **Railway** (`railway.com`) is a full backend + database cloud that auto-deploys FastAPI from GitHub with always-on HTTPS/WSS, one-click managed **PostgreSQL (`pgvector`)**, and persistent disk volumes (~$5/month Hobby tier).
 - **Why Railway over GCP / Cloud Run (`DEC-10`)?**
   - **You CAN run ClaimConnect on Google Cloud Run** (Cloud Run supports WebSockets up to 60 minutes per call, and our FastAPI container is 100% portable).
@@ -109,7 +137,7 @@ For **`GR-01`**, we use a **two-layer hybrid defense-in-depth** design:
   - **Other alternatives:** *AWS ECS/App Runner* (heavier IAM/VPC/RDS setup for a hackathon), *Render* (free tier sleeps, dropping judge calls), and *Fly.io + Supabase/Neon* (splits app & DB across two platforms).
   - **Locked Decision:** Keep **Railway** for V1 (`DEC-10`); easy to move our FastAPI container to **GCP Cloud Run + Cloud SQL/Neon + GCS** later if needed.
 
-#### Q15: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
+#### Q16: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
 It is a **SQLAlchemy async connection URL** split into three parts:
 - **`sqlite`** — Uses SQLite, a lightweight single-file local database (so you don't need to install or run a Postgres server on your Mac during development and offline tests).
 - **`+aiosqlite`** — The async Python driver so database reads/writes never block FastAPI's real-time voice WebSocket loop.
@@ -117,13 +145,13 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 **Can you name it anything?** Yes — set `DATABASE_URL` in your local `.env` to any folder and `.db` filename you prefer (e.g., `sqlite+aiosqlite:///./data/my_claims.db`). `app/db/database.py` creates the directory and file automatically, and `.gitignore` ignores `data/` and `*.db` so local test data is never committed. In production on **Railway**, swap `DATABASE_URL` to Railway's managed **PostgreSQL** URL (`postgresql+psycopg://...`) with zero code changes.
 
-#### Q16: What is the SQLAlchemy ORM layer, and why do we use it?
+#### Q17: What is the SQLAlchemy ORM layer, and why do we use it?
 **ORM (Object-Relational Mapper)** translates between Python objects and relational database tables so we don't have to hand-write dialect-specific raw SQL strings everywhere:
 - **Tables as classes (`app/db/models.py`):** Each Python class (`Policy`, `PolicyCoverage`, `Vehicle`, `Claim`, `GuardrailAuditEvent`) maps to a database table, and its typed attributes map to columns.
 - **Pythonic queries:** Calls like `session.add(claim)` and `select(Policy).where(...)` are compiled into safe, parameterized SQL automatically.
 - **Why we chose SQLAlchemy 2.0:** (1) **Zero-rewrite portability** between local **SQLite** and production **Railway PostgreSQL** via `DATABASE_URL`, (2) **non-blocking async I/O** (`AsyncSession`) during live voice WebSockets, and (3) built-in schema creation and SQL-injection protection.
 
-#### Q17: What exact starter data does `app/db/seed.py` seed (and auto-provision)?
+#### Q18: What exact starter data does `app/db/seed.py` seed (and auto-provision)?
 `app/db/seed.py` populates four sets of data automatically (idempotently on startup, plus on-demand when a new caller verifies):
 
 **1. Standard Policy Coverages (`policy_coverages` — attached to every seeded & auto-provisioned policy)**
@@ -163,10 +191,10 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 ### 4. Hackathon & Judge Testing
 
-#### Q18: How can a Devpost judge call the hotline cold without pre-registering?
+#### Q19: How can a Devpost judge call the hotline cold without pre-registering?
 When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
-#### Q19: What Twilio Voice AI Hackathon rules must we remember?
+#### Q20: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.
