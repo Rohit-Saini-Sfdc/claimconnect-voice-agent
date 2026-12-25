@@ -4,11 +4,11 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `03-TECH-DESIGN` |
-| **Version** | `1.0 (Draft for Review)` |
+| **Version** | `1.1 (Milestone 1 Streaming Voice Implemented)` |
 | **Date** | `2026-12-24` |
 | **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4) & [02-SPECS.md](./02-SPECS.md) (v1.3) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Pending Review *(Step 3.3 — Last Design Gate Before Any Code)* |
+| **Status** | Active Reference *(Milestone 1 live on `app/main.py`; Milestone 2+ next)* |
 
 ---
 
@@ -161,16 +161,75 @@ Each active call instantiates a `CallSession` stored in `ActiveCallRegistry` key
 | `interrupt` | Twilio → FastAPI | Immediately `cancel()` active streaming task (`CancelledError` handled cleanly). Truncate last stored assistant message to `utteranceUntilInterrupt`. Increment `interrupted_responses` telemetry counter. |
 | `close` / disconnect | Twilio → FastAPI | Unregister from `ActiveCallRegistry`. Cancel silence timer. If `is_verified == True` and incomplete incident fields/photos exist without submission, persist `status = "draft"` (`J6`). Fire background `asyncio.create_task` to save Mem0 summary and flush LangSmith trace. |
 
+#### Live Call Sequence Diagram (`app/main.py` End-to-End Flow)
+
+```mermaid
+sequenceDiagram
+    actor Caller as Caller Phone
+    participant Twilio as Twilio Conversation Relay
+    participant FastAPI as FastAPI (app/main.py)
+    participant Guard as SilenceGuard
+    participant LLM as llm_factory.py (Gemini)
+
+    Caller->>Twilio: 1. Dials +1 507-690-6958
+    Twilio->>FastAPI: 2. HTTP POST /twiml
+    FastAPI-->>Twilio: 3. XML ConversationRelay (wss:///ws, welcomeGreeting, interruptSensitivity="medium")
+    Twilio-->>Caller: 4. Speaks welcomeGreeting via TTS
+    Twilio->>FastAPI: 5. Opens WSS /ws & sends setup (callSid)
+    FastAPI->>Guard: 6. arm(spoken_text=WELCOME_GREETING)
+
+    loop Each Conversational Turn
+        Caller->>Twilio: 7. Speaks naturally
+        Twilio->>FastAPI: 8. JSON prompt (voicePrompt text)
+        FastAPI->>Guard: 9. cancel() pending silence timers
+        Note over FastAPI: 10. Buffer 0.6s-1.0s via cancel_debounce() & merge into history
+        FastAPI->>LLM: 11. stream_reply(history, SARAH_SYSTEM_PROMPT)
+        opt TTFT > 2.5s (Upstream Tail Spike)
+            FastAPI->>LLM: 11b. Launch silent parallel hedged retry (first token wins)
+        end
+        loop Streaming Tokens
+            LLM-->>FastAPI: 12. Text chunk
+            FastAPI-->>Twilio: 13. type=text, token=chunk, last=false
+            Twilio-->>Caller: 14. Immediate TTS audio playback
+        end
+        FastAPI-->>Twilio: 15. type=text, token=tail, last=true
+        FastAPI->>Guard: 16. arm(wrapup, spoken_text=full_reply)
+
+        opt Caller Interrupts (Barge-In)
+            Caller->>Twilio: Speaks while Sarah is talking
+            Twilio-->>Caller: Cuts TTS audio immediately
+            Twilio->>FastAPI: JSON interrupt (utteranceUntilInterrupt = heard)
+            Note over FastAPI: cancel_active_turn(), cancel SilenceGuard, trim history to heard
+        end
+
+        opt Caller Silent After TTS Finishes
+            Note over Guard: Waits estimated TTS playback + 15s silence
+            Guard->>FastAPI: on_checkin() appends check-in to history
+            Guard-->>Twilio: type=text, token="Take your time...", last=true
+            Twilio-->>Caller: Speaks gentle check-in
+        end
+    end
+
+    Caller->>Twilio: "No, that's all. Goodbye."
+    Twilio->>FastAPI: JSON prompt
+    FastAPI->>LLM: stream_reply(...)
+    LLM-->>FastAPI: "Take care! [[END_CALL]]"
+    Note over FastAPI: Strips [[END_CALL]] (blocked if reply ends with '?')
+    FastAPI-->>Twilio: type=text, token="Take care!", last=true
+    FastAPI-->>Twilio: type=end
+    Twilio-->>Caller: Plays goodbye & disconnects cleanly
+```
+
 ### 3.3 Anti-Repeat Silence & Auto-Disconnect State Machine (`FR-13`)
-- Starts ticking **only after** Sarah finishes sending a response (`last: true`) and is waiting for the caller:
+- Starts ticking **only after** estimated TTS playback finishes (`len(spoken_text) / 13.0 + 1.5s`) and Sarah is waiting for the caller:
   - **Normal Stage:**
-    - `t = 12s` silence → send one short check-in (*"Take your time — I'm still here whenever you're ready."*) — **never repeats the previous question**.
-    - `t = 24s` (second consecutive silence) → send second short check-in (*"Just checking — are you still on the line?"*).
-    - `t = 32s` (third consecutive silence) → persist verified draft if any, say warm closing, and send `{"type": "end"}`.
-  - **`WRAP_UP` Stage (immediately after `CLAIM_SUBMIT` or `CLAIM_STATUS_LOOKUP`):**
+    - `t = +15s` post-playback silence → send one short check-in (*"Take your time — I'm still here whenever you're ready."*) — logged into `history`, **never repeats the previous question**.
+    - `t = +15s` after check-in #1 → send second short check-in (*"Just checking — are you still on the line?"*) — logged into `history`.
+    - `t = +10s` after check-in #2 → persist verified draft if any, say warm closing, and send `{"type": "end"}`.
+  - **`WRAP_UP` Stage (immediately after `CLAIM_SUBMIT`, `CLAIM_STATUS_LOOKUP`, or `"anything else"`):**
     - Sarah proactively asks *"Is there anything else I can help you with today?"* in the same closing turn.
     - If caller replies *"No"* / *"That's all"* → warm goodbye → send `{"type": "end"}`.
-    - If caller stays silent for `8s` after `WRAP_UP` → warm goodbye → send `{"type": "end"}`.
+    - If caller stays silent for `10s` after wrap-up playback → warm goodbye → send `{"type": "end"}`.
 - Any incoming `prompt`, `dtmf`, or inbound `MMS` immediately resets the silence counter to `0`.
 
 ### 3.4 Mid-Call MMS Photo Bridge (`POST /mms`)
