@@ -386,7 +386,8 @@ class _RateLimitedLiveLLM:
     @staticmethod
     def _extract_retry_sec(exc: Exception) -> float | None:
         msg = str(exc)
-        if "429" not in msg and "RESOURCE_EXHAUSTED" not in msg and "Too Many Requests" not in msg:
+        # Retry ONLY HTTP 429 rate limits (never retry HTTP 402 billing / prepayment errors)
+        if "429" not in msg and "Too Many Requests" not in msg:
             return None
         m = re.search(r"Please retry in\s+([0-9]+(?:\.[0-9]+)?)(ms|s)", msg)
         if m:

@@ -4,11 +4,11 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `03-TECH-DESIGN` |
-| **Version** | `1.3 (Milestone 3 Mid-Call MMS, Live Dashboard & Mem0 Implemented)` |
+| **Version** | `1.4 (Milestones 1–4 Complete; Ready for Local QA & Railway Deploy)` |
 | **Date** | `2026-12-25` |
 | **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4) & [02-SPECS.md](./02-SPECS.md) (v1.3) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Active Reference *(Milestones 1–3 live & verified; Milestone 4 LangSmith Evals & Railway Deploy next)* |
+| **Status** | Active Reference *(Code, 19-case Evals, LangSmith, Dockerfile & railway.toml complete; live Railway deploy deferred until near submission)* |
 
 ---
 

@@ -106,15 +106,22 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
   - Added optional LangSmith tracing & Dashboard trace linking (`app/services/langsmith_service.py`, `app/config.py`, `app/agent/graph.py`, `app/main.py`, `app/static/dashboard.html`) — non-blocking and zero-crash without `LANGSMITH_API_KEY`.
   - Built canonical 19-scenario eval suite (`evals/dataset.py`, `evals/evaluators.py`, `evals/scenarios.py`, `evals/run_evals.py`) covering `EVAL-01`–`EVAL-19` in both `--mode offline` (`$0` CI) and `--mode live` (real Gemini + 429 rate-limit backoff + `--upload-langsmith` dataset/experiment sync).
   - Hardened `GeminiVisionService` (`app/agent/vision_service.py`) with a strict 12s timeout + automatic `gemini-3.1-flash-lite` resilience fallback on transient `504 DEADLINE_EXCEEDED`, plus improved `GR-01` opening safe-phrase recognition and Twilio SDK `code=30034` detection.
-  - Added Q19–Q20 on Evals & LangSmith to [docs/FAQS.md](./docs/FAQS.md) and `tests/test_milestone4_evals_langsmith.py` (**30/30 pytest tests passing**, including **19/19 offline evals**).
+  - Added Q19–Q20 on Evals & LangSmith and Q22 step-by-step Railway deployment instructions to [docs/FAQS.md](./docs/FAQS.md).
+- [x] **4.7 — Milestone 4b: Production Packaging & Submission Docs (Ready for Local Testing & Later Railway Deploy):**
+  - Added production container & Railway packaging files (`Dockerfile`, `.dockerignore`, `railway.toml`) configured for single always-on container + `/health` probe + `/app/data/photos` volume.
+  - Added complete open-source `README.md` with architecture diagram, `GR-01`–`GR-05` enforcement table, Judge Quick-Start, local Cloudflare tunnel guide, eval commands, and Railway deployment instructions.
+  - Added deployment readiness checks to `tests/test_milestone4_evals_langsmith.py` (**31/31 pytest tests passing**).
 
 ---
 
-## Upcoming Steps *(Will Be Detailed One Step at a Time)*
+## Upcoming Steps *(Deferred Until Near Submission)*
 
-### Step 5: Railway Production Deployment & Live Webhooks
-- Package `Dockerfile` + `railway.toml`, deploy FastAPI + Railway PostgreSQL (`pgvector`) + persistent photo volume, upgrade Twilio off Trial after Jan 5 (`$25` promo code), and wire production `/twiml` + `/mms` webhooks.
+### Step 5: Live Railway Deployment & Twilio Upgrade
+- [ ] Redeem `$25` Twilio hackathon promo code after **Jan 5, 2027** to upgrade off Trial (removes trial prompt for cold judge calls).
+- [ ] Deploy repo to Railway (`New Project -> Deploy from GitHub`), attach PostgreSQL (`pgvector`) + `/app/data` volume, configure env vars, and point `+1 507 690 6958` Voice (`/twiml`) & Messaging (`/mms`) webhooks to Railway.
+- [ ] Run end-to-end live phone QA (Call #1 + mid-call MMS → 1-click `In Review` → Call #2).
 
-### Step 6: Polish, Open-Source Docs, Demo Video & Submission
+### Step 6: Optional Polish, Demo Video & Devpost Submission
 - [ ] *(Optional end-of-project polish)* Create a free-tier Mem0 Cloud account (`app.mem0.ai`) and set `MEM0_API_KEY` on Railway for managed Mem0 Cloud semantic memory across redeployments (falls back cleanly to `./data/caller_memory.json` until then).
-- [ ] Complete `README.md`, record ≤ 3-minute demo video (live call in first 10–15 seconds), verify live judge phone number, and submit on Devpost before **Jan 25, 2027, 5:00 PM PT**.
+- [ ] *(Optional)* Add free `LANGSMITH_API_KEY` + `LANGSMITH_TRACING=true` and run `.venv/bin/python -m evals.run_evals --mode live --upload-langsmith` for shareable cloud traces & scorecard.
+- [ ] Record ≤ 3-minute public YouTube demo video (live call in first 10–15 seconds), update README/Devpost video link, verify live judge phone number, and submit on Devpost before **Jan 25, 2027, 5:00 PM PT** (then freeze repo).

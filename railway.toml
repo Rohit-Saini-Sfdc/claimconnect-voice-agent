@@ -1,0 +1,14 @@
+# Railway Production Configuration for ClaimConnect Voice Agent
+# Purpose: Builds from Dockerfile, keeps a single always-on container (so /ws, /mms,
+#          ActiveCallRegistry, and Dashboard SSE share memory), and probes /health.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/health"
+healthcheckTimeout = 60
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
+numReplicas = 1

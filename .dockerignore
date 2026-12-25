@@ -1,0 +1,15 @@
+# Exclude local secrets, virtualenvs, test caches, and runtime data from Docker builds
+.env
+.env.*
+!.env.example
+.git/
+.gitignore
+.venv/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+data/
+.data/
+*.db
+.DS_Store
+tests/

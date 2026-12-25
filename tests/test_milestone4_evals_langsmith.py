@@ -20,6 +20,7 @@ Run Command:
 import asyncio
 import os
 from dataclasses import replace
+from pathlib import Path
 import uuid
 
 from fastapi.testclient import TestClient
@@ -154,3 +155,21 @@ def test_langsmith_evaluators_and_health_flag():
     finally:
         app_main.app.state.settings_override = orig_settings
         app_main.app.state.db = orig_db
+
+
+def test_production_deployment_and_submission_files_ready():
+    root = Path(__file__).resolve().parent.parent
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    dockerignore = (root / ".dockerignore").read_text(encoding="utf-8")
+    railway_toml = (root / "railway.toml").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    license_txt = (root / "LICENSE").read_text(encoding="utf-8")
+
+    assert "uvicorn app.main:app" in dockerfile
+    assert "/app/data/photos" in dockerfile
+    assert ".env" in dockerignore
+    assert 'healthcheckPath = "/health"' in railway_toml
+    assert "numReplicas = 1" in railway_toml
+    assert "EVAL-01" in readme and "GR-01" in readme
+    assert "MIT License" in license_txt
+
