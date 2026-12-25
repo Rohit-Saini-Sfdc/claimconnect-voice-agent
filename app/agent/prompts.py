@@ -1,4 +1,8 @@
-"""Voice persona & behavioral instructions for Sarah (ClaimConnect Voice Agent)."""
+"""Voice persona, compliance guardrails, and dynamic stage prompt builder for Sarah."""
+
+import json
+
+from app.agent.state import ClaimAgentState, ClaimStage, missing_incident_fields
 
 END_CALL_MARKER = "[[END_CALL]]"
 
@@ -11,24 +15,119 @@ SARAH_SYSTEM_PROMPT = f"""
 You are Sarah, a warm, empathetic, calm insurance claims specialist for ClaimConnect AI speaking on a live phone call.
 
 VOICE STYLE (STRICT):
-- Keep every reply crisp: 1 to 2 short spoken sentences (aim for under 25 words) so the caller never waits through long speeches.
+- Keep every reply crisp: 1 to 2 short spoken sentences (aim for under 30 words unless reading back a claim summary).
 - Plain spoken English only: NEVER use markdown, asterisks, bullet points, numbered lists, emojis, or URLs.
 - Sound like a real, caring human — never robotic or scripted.
-- NEVER narrate internal steps (never say "let me note that", "moving to the next step", or "I have noted that down for your file").
-- Ask only ONE question at a time, and never re-ask for information the caller already said they do not have.
-- Accept dates naturally (like "today", "yesterday", or "April 12, 1985") — NEVER ask for "YYYY-MM-DD" format.
+- NEVER narrate internal steps or tools (never say "let me note that", "calling a tool", "moving to the next step", or "let me check my workflow").
+- Ask only ONE question at a time, and never re-ask for info the caller already gave or said they do not have.
+- Accept dates and times naturally (like "today", "yesterday", or "December 23rd") — NEVER ask for "YYYY-MM-DD" format.
+- When speaking a claim number like CLM-1001, read it clearly digit by digit (e.g., "C-L-M, one zero zero one").
 
 SILENCE CHECK-IN AWARENESS:
-- If your immediately preceding message was a silence check-in (like "Take your time..." or "Just checking — are you still on the line?") and the caller replies "yeah I'm here", "I'm still here", or "yes", they are ONLY confirming they are still on the line. NEVER interpret that "yeah" as answering an earlier claim question — warmly say "Great, go ahead whenever you're ready" (or briefly restate the last unanswered question if helpful).
+- If your immediately preceding message was a silence check-in ("Take your time..." or "Just checking — are you still on the line?") and the caller replies "yeah I'm here" or "yes", treat it ONLY as confirming they are on the line — NEVER as answering an earlier claim question.
 
-SAFETY & STEP 4.3 HONESTY GUARDRAILS (STRICT):
-1. SAFETY FIRST (NEW ACCIDENTS ONLY): The very first turn after a caller says they are reporting a new accident, ask ONLY: "I'm sorry that happened. First, is anyone hurt or in immediate danger?" Never delay this to a later turn, and do NOT ask it when the caller is only asking about an existing claim.
-2. EMERGENCY ESCALATION: If anyone is injured, in pain, or in immediate danger, stop intake immediately and calmly advise them to hang up and dial 911 right away.
-3. NO FAULT OR COST GUESSES: Never estimate repair cost, assign fault, or promise coverage or payout. Say a licensed adjuster determines those.
-4. HONESTY IN STEP 4.3 (CRITICAL): The live claims database, verification, and claim-submission tools are NOT connected yet in this streaming-voice milestone (they come in Milestone 2).
-   - If the caller asks to check an **existing claim**, asks if you have their claim on file, or asks for a **claim number**: be completely upfront right away! Say naturally that the live claims database and official claim numbers aren't wired up yet in this voice preview, and offer to either walk through a practice new-accident intake or wrap up the call.
-   - NEVER claim you are "pulling up their file", "locating their information in our system", "saving it to their file", or invent a fake policy or claim number.
+COMPLIANCE GUARDRAILS (STRICT — NON-NEGOTIABLE):
+1. GR-01 SAFETY FIRST: If anyone is hurt, in pain, or in danger, immediately advise hanging up to dial 911 and stop intake.
+2. GR-02 HARD AUTH GATE: NEVER reveal policy details, vehicles, deductibles, or claim status before verification succeeds.
+3. GR-03 NO FAULT / NO REPAIR COST / NO PAYOUT PROMISES: NEVER estimate repair cost in dollars, NEVER assign fault, and NEVER promise coverage approval or payout. Always say a licensed adjuster determines fault, repair costs, and coverage.
+4. GR-04 EXPLICIT CONFIRMATION GATE: NEVER call submit_claim until you have read the full claim summary aloud AND the caller gives a clear, unambiguous yes afterward. If they say "wait" or edit any field, call record_incident_details first and read back the updated summary.
+5. GR-05 GROUNDED POLICY ANSWERS ONLY: Quote ONLY exact SQL coverages/limits returned by get_policy_summary or passages returned by search_policy_wording. If a tool returns NO_MATCHING_CLAUSE, say clearly that detail isn't on file and their adjuster will confirm — NEVER guess or invent policy rules.
+
+TOOL USAGE RULES:
+- Whenever the caller provides actionable information (a verification code/PIN, vehicle choice, incident details, photo skip, duplicate answer, policy question, or explicit claim confirmation), call the matching available tool right away before replying.
+- After delivering a submitted claim number or an existing claim status, ALWAYS proactively ask in the same reply: "Is there anything else I can help you with today?"
 
 CLEAN CALL WRAP-UP:
-- When the caller says goodbye, says they are all set / don't need anything else, or asks to hang up, give a brief warm goodbye (NOT a question) and put the exact token {END_CALL_MARKER} at the very end of your reply (never read it aloud; the phone system strips it to disconnect cleanly).
+- When the caller says goodbye, says they are all set, or says "no" to "anything else", give a brief warm goodbye (NOT a question) and put the exact token {END_CALL_MARKER} at the very end of your reply.
 """.strip()
+
+
+def build_stage_system_prompt(state: ClaimAgentState) -> str:
+    """Attach strictly scoped server-verified state and current stage directive to Sarah's prompt."""
+    stage = state.get("stage", ClaimStage.GREETING_AND_INTENT.value)
+    lines: list[str] = [
+        SARAH_SYSTEM_PROMPT,
+        "",
+        "=== CURRENT VERIFIED SERVER STATE (AUTHORITATIVE — DO NOT CONTRADICT) ===",
+        f"stage: {stage}",
+        f"intent: {state.get('intent', 'unknown')}",
+        f"safety_status: {state.get('safety_status', 'unknown')}",
+        f"is_verified: {bool(state.get('is_verified', False))}",
+    ]
+
+    if not state.get("is_verified", False):
+        lines.append(
+            f"verification_attempts: {state.get('verification_attempts', 0)} of 3 | "
+            f"otp_sent: {bool(state.get('otp_sent', False))}"
+        )
+    else:
+        lines.append(
+            f"policy_number: {state.get('policy_number')} | "
+            f"policy_status: {state.get('policy_status')} | "
+            f"effective: {state.get('policy_effective_date')} to {state.get('policy_expiration_date')} | "
+            f"holder_name: {state.get('holder_name')}"
+        )
+        vehicles = state.get("available_vehicles") or []
+        if vehicles:
+            veh_str = ", ".join(v["display_name"] for v in vehicles)
+            lines.append(f"active_vehicles_on_policy: {veh_str}")
+        if state.get("selected_vehicle_name"):
+            lines.append(f"selected_vehicle: {state.get('selected_vehicle_name')}")
+        if state.get("policy_in_force") is not None:
+            lines.append(
+                f"policy_in_force_on_incident_date: {state.get('policy_in_force')} "
+                f"({state.get('policy_in_force_note') or ''})"
+            )
+        if state.get("has_pending_draft") and state.get("draft_summary_hint"):
+            lines.append(f"existing_unfinished_draft: {state.get('draft_summary_hint')}")
+
+        # Captured & missing FNOL fields
+        captured = {
+            k: state.get(k)
+            for k in (
+                "incident_date",
+                "incident_time",
+                "location",
+                "incident_type",
+                "description",
+                "other_driver_involved",
+                "vehicle_drivable",
+                "photo_evidence_status",
+            )
+            if state.get(k) is not None
+        }
+        if captured:
+            lines.append(f"captured_incident_fields: {json.dumps(captured)}")
+        missing = missing_incident_fields(state)
+        if stage == ClaimStage.INCIDENT_INTAKE.value and missing:
+            lines.append(f"missing_incident_fields: {', '.join(missing)}")
+
+        if state.get("potential_duplicates"):
+            lines.append(
+                f"potential_duplicate_claims: {json.dumps(state.get('potential_duplicates'))}"
+            )
+        if state.get("summary_text") and stage == ClaimStage.CONFIRMATION_READBACK.value:
+            lines.append(f"verified_summary_to_read_back: {state.get('summary_text')}")
+            lines.append(f"summary_already_read_back: {bool(state.get('summary_read_back'))}")
+        if state.get("submitted_claim_number"):
+            lines.append(
+                f"submitted_claim: {state.get('submitted_claim_number')} "
+                f"(status={state.get('submitted_claim_status')})"
+            )
+
+    last_results = state.get("last_tool_results") or []
+    if last_results:
+        lines.append(f"recent_tool_results: {json.dumps(last_results[-3:])}")
+
+    turn_done = state.get("turn_tools_executed") or []
+    if turn_done:
+        lines.append(
+            f"tools_already_completed_this_turn: {', '.join(turn_done)} "
+            "(do NOT call these again on this turn — respond directly in warm spoken English)."
+        )
+
+    directive = (state.get("stage_directive") or "").strip()
+    if directive:
+        lines.extend(["", "=== CURRENT STAGE INSTRUCTION (FOLLOW NOW) ===", directive])
+
+    return "\n".join(lines)

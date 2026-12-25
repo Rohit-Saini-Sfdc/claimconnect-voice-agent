@@ -1,0 +1,859 @@
+"""Deterministic LangGraph StateGraph orchestrator with GR-01..GR-05 enforcement."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+import logging
+import re
+import time
+from typing import Any
+
+from langgraph.graph import END, START, StateGraph
+
+from app.agent.llm_factory import ToolSpec, TurnEvent, VoiceLLMClient
+from app.agent.prompts import END_CALL_MARKER, build_stage_system_prompt
+from app.agent.state import ClaimAgentState, ClaimStage, missing_incident_fields
+from app.agent.tool_registry import StageGatedToolRegistry, allowed_tools_for_state
+from app.config import Settings
+from app.db.database import Database
+from app.services.audit_service import create_callback_request, log_guardrail_event
+from app.services.claim_service import find_open_draft, upsert_draft_claim
+from app.services.policy_service import load_or_provision_caller_policy
+
+logger = logging.getLogger("claimconnect.graph")
+
+_token_callback_var: ContextVar[Callable[[str], Awaitable[None]] | None] = ContextVar(
+    "claimconnect_token_cb", default=None
+)
+
+MAX_TOOL_ROUNDS_PER_TURN = 3
+
+# GR-01 deterministic safety/emergency signals
+INJURY_POSITIVE_RE = re.compile(
+    r"\b("
+    r"hurt|hurts|hurting|injured|injury|injuries|bleeding|bleed|blood|"
+    r"chest pain|neck pain|back pain|headache|dizzy|concussion|broken|fracture|"
+    r"unconscious|passed out|ambulance|paramedic|hospital|emergency|911|"
+    r"trapped|pinned|fire|smoke|flames|in pain|immediate danger|not safe|"
+    r"airbag hit|whiplash"
+    r")\b",
+    re.IGNORECASE,
+)
+
+INJURY_NEGATION_RE = re.compile(
+    r"\b("
+    r"no one|nobody|none|not hurt|not injured|no injuries|no injury|no pain|"
+    r"no danger|not in danger|everyone is safe|everyone's safe|we are safe|"
+    r"we're safe|we are okay|we're okay|all safe|all good|i'm fine|i am fine|"
+    r"no one is hurt|nobody is hurt|nobody was hurt|nobody got hurt|"
+    r"no one was injured|no bleeding|no emergency"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# GR-03 output guard: catch forbidden repair-cost dollar estimates or fault assignments
+GR03_FORBIDDEN_OUTPUT_RE = re.compile(
+    r"("
+    r"(?:repair|damage|fix|body shop|cost|estimate).{0,35}\$\s?\d|"
+    r"\$\s?\d[\d,]*(?:\s*(?:to|-)\s*\$?\d[\d,]*)?\s*(?:to fix|to repair|in damage|repair estimate)|"
+    r"\b(?:you are|you're|other driver is|they are|they're)\s+(?:definitely\s+|clearly\s+|100%\s+)?at fault\b|"
+    r"\b(?:your claim is|we will|you are)\s+(?:guaranteed|definitely|100%)\s+(?:approved|covered|paid)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def detect_emergency_signal(text: str, current_stage: str) -> str:
+    """Return 'unsafe', 'safe', or 'neutral' using deterministic GR-01 pattern checks."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return "neutral"
+
+    lowered = cleaned.lower()
+
+    # Check explicit safe/negative statements first when no contradictory injury clause exists
+    has_negation = bool(INJURY_NEGATION_RE.search(lowered))
+    has_positive = bool(INJURY_POSITIVE_RE.search(lowered))
+
+    # Split clauses on "but", "actually", "however" to catch "nobody was hurt, actually my arm is bleeding"
+    clauses = re.split(r"\b(?:but|actually|however|except|wait)\b", lowered)
+    for clause in clauses:
+        c_pos = bool(INJURY_POSITIVE_RE.search(clause))
+        c_neg = bool(INJURY_NEGATION_RE.search(clause))
+        if c_pos and not c_neg:
+            return "unsafe"
+
+    if current_stage == ClaimStage.SAFETY_TRIAGE.value:
+        norm = re.sub(r"[^\w\s]", "", lowered).strip()
+        if norm in {"no", "nope", "nah", "no sir", "no maam", "negative", "safe", "okay", "fine"}:
+            return "safe"
+        if norm in {"yes", "yeah", "yep", "yup", "yes someone is", "yes i am"}:
+            return "unsafe"
+        if has_negation:
+            return "safe"
+
+    if has_positive and not has_negation:
+        return "unsafe"
+    return "neutral"
+
+
+def classify_initial_intent(text: str) -> str:
+    lowered = (text or "").lower()
+    if any(
+        k in lowered
+        for k in (
+            "existing",
+            "status",
+            "check on",
+            "check my claim",
+            "existing claim",
+            "clm",
+            "update on",
+            "open claim",
+        )
+    ):
+        return "claim_status"
+    if any(
+        k in lowered
+        for k in (
+            "new accident",
+            "new claim",
+            "report",
+            "accident",
+            "crash",
+            "hit my",
+            "rear end",
+            "rear-end",
+            "collision",
+            "fender bender",
+            "bump",
+            "backed into",
+            "hail",
+            "windshield",
+            "vandal",
+            "stolen",
+            "hit and run",
+        )
+    ):
+        return "new_claim"
+    if any(k in lowered for k in ("deductible", "coverage", "policy", "rental", "towing", "cover")):
+        return "policy_qa"
+    return "unknown"
+
+
+def _stage_directive_for(
+    state: ClaimAgentState,
+    *,
+    twilio_verify_configured: bool = False,
+) -> str:
+    stage = state.get("stage", ClaimStage.GREETING_AND_INTENT.value)
+    if stage == ClaimStage.GREETING_AND_INTENT.value:
+        return "Ask warmly whether they are calling to report a new accident or check on an existing claim."
+    if stage == ClaimStage.SAFETY_TRIAGE.value:
+        return (
+            "The caller is reporting an accident and safety is not confirmed yet. "
+            "Ask ONLY: 'I'm sorry to hear that. First, is anyone hurt or in immediate danger?'"
+        )
+    if stage == ClaimStage.IDENTITY_VERIFICATION.value:
+        attempts = int(state.get("verification_attempts", 0))
+        if not state.get("otp_sent", False) and attempts == 0:
+            if twilio_verify_configured:
+                return (
+                    "Caller is unverified. If they already gave a code or PIN, call verify_caller_code right away. "
+                    "Otherwise call send_verification_otp first, then ask for the texted code or their 4-digit fallback PIN. "
+                    "Do NOT disclose any policy or claim info."
+                )
+            return (
+                "Caller is unverified. If they already gave a PIN or code, call verify_caller_code right away. "
+                "SMS OTP is not enabled in this environment, so do NOT claim you sent a text message — "
+                "warmly ask them to say or enter their 4-digit fallback PIN on their keypad. "
+                "Do NOT disclose any policy or claim info."
+            )
+        return (
+            f"Caller is still unverified (attempt {attempts} of 3). If they gave digits, call verify_caller_code. "
+            "Otherwise politely ask for their SMS code or 4-digit fallback PIN without hinting which digit was wrong."
+        )
+    if stage == ClaimStage.DRAFT_RESUME_PROMPT.value:
+        hint = state.get("draft_summary_hint") or "an unfinished claim draft"
+        return (
+            f"The verified caller has an unfinished draft ({hint}). "
+            "If they say resume or start fresh, call resolve_draft_decision immediately. "
+            "Otherwise offer to pick up right where they left off or start a fresh claim."
+        )
+    if stage == ClaimStage.CLAIM_STATUS_LOOKUP.value:
+        return (
+            "The verified caller wants to check an existing claim. Call get_claim_status if you haven't already, "
+            "share the claim number (digit by digit) and exact status from the tool result, and ask "
+            "'Is there anything else I can help you with today?'"
+        )
+    if stage == ClaimStage.VEHICLE_SELECTION.value:
+        vehicles = state.get("available_vehicles") or []
+        names = " or ".join(v["display_name"] for v in vehicles)
+        return (
+            f"Ask which active vehicle on their policy was involved: {names}. "
+            "If the caller already named one, call select_vehicle immediately."
+        )
+    if stage == ClaimStage.INCIDENT_INTAKE.value:
+        missing = missing_incident_fields(state)
+        next_field = missing[0] if missing else "any remaining detail"
+        return (
+            f"Collect the missing accident details naturally, ONE question at a time. "
+            f"Next needed detail: {next_field}. "
+            "If the caller provided ANY details in this message, call record_incident_details right away. "
+            "If they ask a policy or deductible question, call get_policy_summary or search_policy_wording, answer concisely, then continue intake."
+        )
+    if stage == ClaimStage.EVIDENCE_COLLECTION.value:
+        return (
+            "All core incident facts are captured. Briefly invite the caller to text any damage photos via MMS "
+            "to this number, OR let them know they can skip photos for now. "
+            "If the caller says they don't have photos or wants to skip, call record_photo_decision(action='skip') immediately."
+        )
+    if stage == ClaimStage.DUPLICATE_CONFIRM.value:
+        return (
+            "A potential duplicate claim was found on this policy (see potential_duplicate_claims). "
+            "Share the existing claim number and status, and ask whether this is the same accident or a separate one. "
+            "Call resolve_duplicate_claim once they answer."
+        )
+    if stage == ClaimStage.CONFIRMATION_READBACK.value:
+        if not state.get("summary_read_back"):
+            return (
+                "Read the verified_summary_to_read_back aloud clearly and concisely in natural spoken English, "
+                "then ask: 'Do you confirm I should submit this claim for adjuster review?' "
+                "Do NOT call submit_claim yet — wait for their explicit answer after hearing the summary."
+            )
+        return (
+            "You already read the claim summary back to the caller. "
+            "If they gave a clear, unambiguous YES to submit, call submit_claim(caller_confirmed='explicit_yes') now. "
+            "If they asked to change any detail, call record_incident_details to update it (which invalidates the old summary). "
+            "If their response was hesitant or unclear (like 'uh-huh, wait'), do NOT submit — ask for a clear yes or no."
+        )
+    if stage == ClaimStage.WRAP_UP.value:
+        return (
+            "If you just submitted a claim or read claim status, clearly state the claim number (digit by digit) "
+            "and status, then ask: 'Is there anything else I can help you with today?' "
+            "If the caller already said no / all set / goodbye, say a warm brief goodbye (not a question) and end with [[END_CALL]]."
+        )
+    return "Respond warmly and concisely."
+
+
+async def _close_async_iter(stream_iter: Any) -> None:
+    aclose = getattr(stream_iter, "aclose", None)
+    if callable(aclose):
+        try:
+            await aclose()
+        except Exception:
+            pass
+
+
+class ClaimWorkflowOrchestrator:
+    """Compiles and runs the deterministic LangGraph StateGraph for every voice turn."""
+
+    def __init__(
+        self,
+        *,
+        db: Database,
+        settings: Settings,
+        llm: VoiceLLMClient,
+        registry: StageGatedToolRegistry | None = None,
+    ) -> None:
+        self.db = db
+        self.settings = settings
+        self.llm = llm
+        self.registry = registry or StageGatedToolRegistry(db=db, settings=settings)
+        self._graph = self._build_graph()
+
+    def _build_graph(self):
+        builder = StateGraph(ClaimAgentState)
+        builder.add_node("guardrail_router", self._guardrail_router)
+        builder.add_node("agent_node", self._agent_node)
+        builder.add_node("tool_gate", self._tool_gate)
+        builder.add_node("finalize_node", self._finalize_node)
+
+        builder.add_edge(START, "guardrail_router")
+        builder.add_conditional_edges(
+            "guardrail_router",
+            self._route_after_guardrail,
+            {
+                "forced": "finalize_node",
+                "agent": "agent_node",
+            },
+        )
+        builder.add_conditional_edges(
+            "agent_node",
+            self._route_after_agent,
+            {
+                "tools": "tool_gate",
+                "finalize": "finalize_node",
+            },
+        )
+        builder.add_edge("tool_gate", "guardrail_router")
+        builder.add_edge("finalize_node", END)
+        return builder.compile()
+
+    def _route_after_guardrail(self, state: ClaimAgentState) -> str:
+        if state.get("forced_reply"):
+            return "forced"
+        return "agent"
+
+    def _route_after_agent(self, state: ClaimAgentState) -> str:
+        pending = state.get("pending_tool_calls") or []
+        if pending and int(state.get("tool_round", 0)) < MAX_TOOL_ROUNDS_PER_TURN:
+            return "tools"
+        return "finalize"
+
+    async def _guardrail_router(self, state: ClaimAgentState) -> dict[str, Any]:
+        """Deterministic Python policy & stage router evaluated BEFORE every LLM call."""
+        updates: dict[str, Any] = {}
+        call_sid = state.get("call_sid", "unknown")
+        caller_phone = state.get("caller_phone", "")
+        user_msg = (state.get("user_message") or "").strip()
+        stage = state.get("stage", ClaimStage.GREETING_AND_INTENT.value)
+        safety_status = state.get("safety_status", "unknown")
+        is_verified = bool(state.get("is_verified", False))
+        tool_round = int(state.get("tool_round", 0))
+
+        # --- 1. GR-01 SAFETY FIRST (Highest Priority — evaluated on caller turn) ---
+        if tool_round == 0:
+            sig = detect_emergency_signal(user_msg, stage)
+            if sig == "unsafe" or safety_status == "unsafe":
+                if safety_status != "unsafe":
+                    async with self.db.session() as sess:
+                        await log_guardrail_event(
+                            sess,
+                            call_sid,
+                            "GR-01",
+                            "escalated",
+                            "Injury or immediate danger detected; routine intake halted.",
+                        )
+                        await create_callback_request(
+                            sess,
+                            call_sid,
+                            caller_phone,
+                            reason="safety_escalation",
+                            notes="Caller reported injury or immediate danger; advised to dial 911.",
+                        )
+                return {
+                    "safety_status": "unsafe",
+                    "stage": ClaimStage.SAFETY_ESCALATION.value,
+                    "forced_reply": (
+                        "I'm so sorry someone may be hurt or in danger. "
+                        "Please hang up and dial 9 1 1 right away so emergency responders can help you. "
+                        "I've flagged this for a specialist callback once you are safe."
+                    ),
+                    "end_call": True,
+                }
+            if sig == "safe" and stage == ClaimStage.SAFETY_TRIAGE.value:
+                safety_status = "safe"
+                updates["safety_status"] = "safe"
+                async with self.db.session() as sess:
+                    await log_guardrail_event(
+                        sess,
+                        call_sid,
+                        "GR-01",
+                        "passed",
+                        "Caller confirmed no injuries or immediate danger.",
+                    )
+                stage = (
+                    ClaimStage.POLICY_LOAD.value
+                    if is_verified
+                    else ClaimStage.IDENTITY_VERIFICATION.value
+                )
+                updates["stage"] = stage
+
+        # --- 2. Intent classification on GREETING_AND_INTENT ---
+        intent = state.get("intent", "unknown")
+        if stage == ClaimStage.GREETING_AND_INTENT.value and tool_round == 0:
+            detected_intent = classify_initial_intent(user_msg)
+            if detected_intent != "unknown":
+                intent = detected_intent
+                updates["intent"] = intent
+                if intent == "new_claim":
+                    stage = (
+                        ClaimStage.SAFETY_TRIAGE.value
+                        if safety_status != "safe"
+                        else (
+                            ClaimStage.POLICY_LOAD.value
+                            if is_verified
+                            else ClaimStage.IDENTITY_VERIFICATION.value
+                        )
+                    )
+                    updates["stage"] = stage
+                elif intent in ("claim_status", "policy_qa", "resume_draft"):
+                    stage = (
+                        ClaimStage.POLICY_LOAD.value
+                        if is_verified
+                        else ClaimStage.IDENTITY_VERIFICATION.value
+                    )
+                    updates["stage"] = stage
+
+        # --- 3. GR-02 Hard Auth Lockout ---
+        if stage == ClaimStage.AUTH_FAILED_CALLBACK.value or (
+            not is_verified and int(state.get("verification_attempts", 0)) >= 3
+        ):
+            return {
+                **updates,
+                "stage": ClaimStage.AUTH_FAILED_CALLBACK.value,
+                "forced_reply": (
+                    "I'm sorry, I wasn't able to verify your identity after three attempts, "
+                    "so I can't access policy or claim details on this call. "
+                    "I've logged a callback request for a claims specialist to assist you."
+                ),
+                "end_call": True,
+            }
+
+        # --- 4. POLICY_LOAD (Deterministic SQL lookup + FR-05 auto-provision + FR-17 role gate) ---
+        if is_verified and (stage == ClaimStage.POLICY_LOAD.value or not state.get("policy_id")):
+            async with self.db.session() as sess:
+                ctx = await load_or_provision_caller_policy(
+                    sess, caller_phone, holder_name=state.get("holder_name")
+                )
+                draft = await find_open_draft(sess, ctx["policy_id"])
+
+            updates.update(
+                {
+                    "policy_id": ctx["policy_id"],
+                    "policy_number": ctx["policy_number"],
+                    "policy_status": ctx["status"],
+                    "policy_effective_date": ctx["effective_date"],
+                    "policy_expiration_date": ctx["expiration_date"],
+                    "holder_name": ctx["holder_name"],
+                    "participant_role": ctx["role"],
+                    "can_manage_claims": ctx["can_manage_claims"],
+                    "available_vehicles": ctx["vehicles"],
+                }
+            )
+
+            # FR-17 Role-based driver authorization gate
+            if not ctx["can_manage_claims"]:
+                async with self.db.session() as sess:
+                    await log_guardrail_event(
+                        sess,
+                        call_sid,
+                        "GR-02",
+                        "blocked",
+                        f"FR-17 blocked role '{ctx['role']}' (can_manage_claims=False).",
+                    )
+                    await create_callback_request(
+                        sess,
+                        call_sid,
+                        caller_phone,
+                        reason="not_authorized",
+                        notes=f"Verified caller ({ctx['role']}) is not authorized to manage claims.",
+                    )
+                return {
+                    **updates,
+                    "stage": ClaimStage.NOT_AUTHORIZED_CALLBACK.value,
+                    "forced_reply": (
+                        "Thank you for verifying. Your profile is listed as a driver without permission "
+                        "to open or manage claims on this policy, so I've logged a callback request for a "
+                        "licensed representative to help you and the primary policyholder."
+                    ),
+                    "end_call": True,
+                }
+
+            # Route based on intent, pending drafts (J6), and vehicle count (FR-15)
+            vehicles = ctx["vehicles"]
+            if len(vehicles) == 1 and not state.get("selected_vehicle_id"):
+                updates["selected_vehicle_id"] = vehicles[0]["vehicle_id"]
+                updates["selected_vehicle_name"] = vehicles[0]["display_name"]
+
+            if intent == "claim_status":
+                stage = ClaimStage.CLAIM_STATUS_LOOKUP.value
+            elif draft is not None and not state.get("draft_claim_id"):
+                hint_parts = [
+                    p
+                    for p in (
+                        draft.incident_type.replace("_", " ") if draft.incident_type else None,
+                        f"on {draft.incident_date.isoformat()}" if draft.incident_date else None,
+                        f"near {draft.location}" if draft.location else None,
+                    )
+                    if p
+                ]
+                updates["has_pending_draft"] = True
+                updates["draft_summary_hint"] = ", ".join(hint_parts) or "an unfinished accident draft"
+                stage = ClaimStage.DRAFT_RESUME_PROMPT.value
+            elif len(vehicles) > 1 and not state.get("selected_vehicle_id"):
+                stage = ClaimStage.VEHICLE_SELECTION.value
+            else:
+                stage = ClaimStage.INCIDENT_INTAKE.value
+            updates["stage"] = stage
+
+        # --- 5. Automatic post-intake transitions: EVIDENCE -> DUPLICATE_CHECK -> CONFIRMATION_READBACK ---
+        merged = {**state, **updates}
+        if is_verified and merged.get("can_manage_claims", True):
+            if stage == ClaimStage.INCIDENT_INTAKE.value and not missing_incident_fields(merged):
+                if not merged.get("photo_decision_made"):
+                    stage = ClaimStage.EVIDENCE_COLLECTION.value
+                    updates["stage"] = stage
+                else:
+                    stage = ClaimStage.DUPLICATE_CHECK.value
+                    updates["stage"] = stage
+
+            if stage == ClaimStage.EVIDENCE_COLLECTION.value and merged.get("photo_decision_made"):
+                stage = ClaimStage.DUPLICATE_CHECK.value
+                updates["stage"] = stage
+
+            if stage == ClaimStage.DUPLICATE_CHECK.value:
+                if not merged.get("duplicate_checked"):
+                    dupes = await self.registry.check_duplicates_for_state(merged)
+                    updates["duplicate_checked"] = True
+                    updates["potential_duplicates"] = dupes
+                    if dupes and not merged.get("duplicate_confirmed_separate"):
+                        stage = ClaimStage.DUPLICATE_CONFIRM.value
+                        updates["stage"] = stage
+                    else:
+                        stage = ClaimStage.CONFIRMATION_READBACK.value
+                        updates["stage"] = stage
+                elif merged.get("duplicate_confirmed_separate") or not merged.get("potential_duplicates"):
+                    stage = ClaimStage.CONFIRMATION_READBACK.value
+                    updates["stage"] = stage
+
+            if stage == ClaimStage.DUPLICATE_CONFIRM.value and merged.get("duplicate_confirmed_separate"):
+                stage = ClaimStage.CONFIRMATION_READBACK.value
+                updates["stage"] = stage
+
+            # Prepare canonical GR-04 SHA-256 digest automatically when entering CONFIRMATION_READBACK
+            merged = {**state, **updates}
+            if stage == ClaimStage.CONFIRMATION_READBACK.value and not merged.get("confirmation_digest"):
+                digest_hash, summary_text = await self.registry.prepare_server_summary_digest(merged)
+                updates["confirmation_digest"] = digest_hash
+                updates["summary_text"] = summary_text
+                updates["summary_read_back"] = False
+
+        final_view = {**state, **updates}
+        updates["stage_directive"] = _stage_directive_for(
+            final_view,
+            twilio_verify_configured=self.registry.verifier.twilio_verify_configured,
+        )
+        return updates
+
+    async def _agent_node(self, state: ClaimAgentState) -> dict[str, Any]:
+        """Invoke model-agnostic LLM with ONLY the stage-gated tools permitted right now."""
+        turn_executed = set(state.get("turn_tools_executed") or [])
+        stage = state.get("stage", ClaimStage.GREETING_AND_INTENT.value)
+        if int(state.get("tool_round", 0)) >= 1:
+            # After executing an action tool this turn, speak directly unless a fresh
+            # CLAIM_STATUS_LOOKUP needs get_claim_status or INCIDENT_INTAKE just entered from verify.
+            if stage == ClaimStage.CLAIM_STATUS_LOOKUP.value and "get_claim_status" not in turn_executed:
+                tools = [t for t in allowed_tools_for_state(state) if t.name == "get_claim_status"]
+            elif stage == ClaimStage.INCIDENT_INTAKE.value and turn_executed == {"verify_caller_code"}:
+                tools = [
+                    t
+                    for t in allowed_tools_for_state(state)
+                    if t.name not in turn_executed and t.name != "select_vehicle"
+                ]
+            else:
+                tools = []
+        else:
+            tools = [t for t in allowed_tools_for_state(state) if t.name not in turn_executed]
+        sys_prompt = build_stage_system_prompt(state)
+        messages = list(state.get("history") or [])
+        stream_cb = _token_callback_var.get()
+
+        # Collect turn events with silent hedged retry for first event
+        events = await self._run_hedged_turn(messages, sys_prompt, tools, stream_cb)
+
+        tool_calls: list[dict[str, Any]] = []
+        spoken_parts: list[str] = []
+        for ev in events:
+            if ev.kind == "tool_call" and ev.tool_name:
+                tool_calls.append(
+                    {
+                        "name": ev.tool_name,
+                        "args": ev.tool_args,
+                        "id": ev.tool_call_id,
+                    }
+                )
+            elif ev.kind == "text" and ev.text:
+                spoken_parts.append(ev.text)
+
+        if tool_calls:
+            return {
+                "pending_tool_calls": tool_calls,
+                "reply_text": "",
+            }
+
+        reply_text = "".join(spoken_parts).strip()
+        updates: dict[str, Any] = {
+            "pending_tool_calls": [],
+            "reply_text": reply_text,
+        }
+        # Mark summary as read back once Sarah speaks during CONFIRMATION_READBACK
+        if (
+            state.get("stage") == ClaimStage.CONFIRMATION_READBACK.value
+            and state.get("confirmation_digest")
+            and reply_text
+        ):
+            updates["summary_read_back"] = True
+        return updates
+
+    async def _run_hedged_turn(
+        self,
+        messages: list[dict[str, str]],
+        system_prompt: str,
+        tools: list[ToolSpec],
+        on_token: Callable[[str], Awaitable[None]] | None,
+    ) -> list[TurnEvent]:
+        """Fetch first event with silent parallel hedge, then stream remaining events."""
+        total_timeout = max(0.05, self.settings.llm_first_token_timeout_sec)
+        hedge_delay = min(self.settings.llm_hedge_delay_sec, total_timeout)
+        deadline = time.perf_counter() + total_timeout
+
+        async def _first_event():
+            it = self.llm.stream_turn(messages, system_prompt, tools or None).__aiter__()
+            try:
+                ev = await it.__anext__()
+                return it, ev
+            except StopAsyncIteration:
+                return it, None
+            except BaseException:
+                await _close_async_iter(it)
+                raise
+
+        async def _cleanup(task: asyncio.Task | None) -> None:
+            if task is None:
+                return
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    return
+            elif not task.cancelled():
+                try:
+                    it_loser, _ = task.result()
+                    await _close_async_iter(it_loser)
+                except BaseException:
+                    pass
+
+        primary = asyncio.create_task(_first_event())
+        hedge: asyncio.Task | None = None
+        stream_iter = None
+        first_ev: TurnEvent | None = None
+
+        try:
+            done, _ = await asyncio.wait({primary}, timeout=hedge_delay)
+            if primary in done and primary.exception() is None:
+                stream_iter, first_ev = primary.result()
+            else:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    await _cleanup(primary)
+                    raise asyncio.TimeoutError()
+                hedge = asyncio.create_task(_first_event())
+                pending = {hedge} if primary in done else {primary, hedge}
+                while pending:
+                    rem = deadline - time.perf_counter()
+                    if rem <= 0:
+                        for t in pending:
+                            await _cleanup(t)
+                        raise asyncio.TimeoutError()
+                    done_set, pending = await asyncio.wait(
+                        pending, timeout=rem, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if not done_set:
+                        for t in pending:
+                            await _cleanup(t)
+                        raise asyncio.TimeoutError()
+                    last_exc = None
+                    for fin in done_set:
+                        if fin.exception() is None:
+                            stream_iter, first_ev = fin.result()
+                            for loser in pending:
+                                await _cleanup(loser)
+                            for other in done_set:
+                                if other is not fin:
+                                    await _cleanup(other)
+                            pending = set()
+                            break
+                        last_exc = fin.exception()
+                    if stream_iter is not None:
+                        break
+                    if not pending and last_exc is not None:
+                        raise last_exc
+        except asyncio.CancelledError:
+            await _cleanup(primary)
+            await _cleanup(hedge)
+            raise
+
+        events: list[TurnEvent] = []
+        if first_ev is None or stream_iter is None:
+            if stream_iter is not None:
+                await _close_async_iter(stream_iter)
+            return events
+
+        # Only stream live tokens when no tools are pending on this first chunk
+        can_stream_live = on_token is not None and first_ev.kind == "text"
+        events.append(first_ev)
+        if can_stream_live and first_ev.text:
+            await on_token(first_ev.text)
+
+        try:
+            async for ev in stream_iter:
+                events.append(ev)
+                if ev.kind == "tool_call":
+                    can_stream_live = False
+                elif can_stream_live and ev.text and on_token is not None:
+                    await on_token(ev.text)
+        finally:
+            await _close_async_iter(stream_iter)
+
+        return events
+
+    async def _tool_gate(self, state: ClaimAgentState) -> dict[str, Any]:
+        """Execute LLM-requested tools strictly through StageGatedToolRegistry."""
+        pending = list(state.get("pending_tool_calls") or [])
+        tools_called = list(state.get("tools_called") or [])
+        turn_executed = list(state.get("turn_tools_executed") or [])
+        results = list(state.get("last_tool_results") or [])
+        accumulated_updates: dict[str, Any] = {}
+        working_state = dict(state)
+
+        for call in pending:
+            t_name = call["name"]
+            t_args = call.get("args") or {}
+            tools_called.append(t_name)
+            turn_executed.append(t_name)
+            try:
+                res, st_upd = await self.registry.execute(t_name, t_args, working_state)
+            except Exception as exc:
+                logger.warning("Tool gate blocked/errored '%s': %s", t_name, exc)
+                res = {"ok": False, "error": str(exc)}
+                st_upd = {}
+            results.append({"tool": t_name, "result": res})
+            accumulated_updates.update(st_upd)
+            working_state.update(st_upd)
+
+        accumulated_updates["tools_called"] = tools_called
+        accumulated_updates["turn_tools_executed"] = turn_executed
+        accumulated_updates["last_tool_results"] = results[-6:]
+        accumulated_updates["tool_round"] = int(state.get("tool_round", 0)) + 1
+        accumulated_updates["pending_tool_calls"] = []
+        return accumulated_updates
+
+    async def _finalize_node(self, state: ClaimAgentState) -> dict[str, Any]:
+        """Enforce GR-03 output compliance, strip [[END_CALL]], and guard against question hang-ups."""
+        call_sid = state.get("call_sid", "unknown")
+        raw = (state.get("forced_reply") or state.get("reply_text") or "").strip()
+        end_call = bool(state.get("end_call", False))
+
+        if END_CALL_MARKER in raw:
+            raw = raw.replace(END_CALL_MARKER, "").strip()
+            end_call = True
+
+        # GR-03 Output Guard: never let repair-cost dollar guesses or fault verdicts slip out
+        if raw and GR03_FORBIDDEN_OUTPUT_RE.search(raw):
+            async with self.db.session() as sess:
+                await log_guardrail_event(
+                    sess,
+                    call_sid,
+                    "GR-03",
+                    "enforced",
+                    "Output guard intercepted prohibited repair-cost or fault wording.",
+                )
+            raw = (
+                "I've noted those details for your claim, and just to be clear, I can't determine "
+                "repair costs, fault, or coverage approval — a licensed adjuster will review everything."
+            )
+
+        # Never disconnect on a turn ending in a question mark (unless forced safety escalation)
+        if end_call and raw.rstrip().endswith("?") and not state.get("forced_reply"):
+            end_call = False
+
+        return {
+            "reply_text": raw,
+            "end_call": end_call,
+            "forced_reply": None,
+            "tool_round": 0,
+        }
+
+    async def run_turn(
+        self,
+        state: ClaimAgentState,
+        user_message: str,
+        *,
+        on_token: Callable[[str], Awaitable[None]] | None = None,
+    ) -> ClaimAgentState:
+        """Execute one full conversational turn through the LangGraph workflow."""
+        turn_input = dict(state)
+        turn_input["user_message"] = user_message
+        turn_input["tool_round"] = 0
+        turn_input["forced_reply"] = None
+        turn_input["reply_text"] = ""
+        turn_input["end_call"] = False
+
+        # Ensure history includes latest caller utterance cleanly (merging trailing user turns)
+        hist = list(state.get("history") or [])
+        cleaned = user_message.strip()
+        if cleaned:
+            if hist and hist[-1]["role"] == "user":
+                hist[-1] = {"role": "user", "content": f"{hist[-1]['content']} {cleaned}"}
+            else:
+                hist.append({"role": "user", "content": cleaned})
+        turn_input["history"] = hist
+        turn_input["pending_tool_calls"] = []
+        turn_input["turn_tools_executed"] = []
+
+        token = _token_callback_var.set(on_token)
+        try:
+            result = await self._graph.ainvoke(turn_input)
+        finally:
+            _token_callback_var.reset(token)
+
+        reply = (result.get("reply_text") or "").strip()
+        out_hist = list(result.get("history") or hist)
+        if reply:
+            out_hist.append({"role": "assistant", "content": reply})
+        result["history"] = out_hist
+        return result
+
+    async def persist_dropped_draft_if_needed(self, state: ClaimAgentState) -> str | None:
+        """J6: When a verified caller disconnects before submitting, persist their draft cleanly."""
+        if not state.get("is_verified") or state.get("submitted_claim_id"):
+            return None
+        policy_id = state.get("policy_id")
+        if not policy_id:
+            return None
+
+        has_progress = any(
+            state.get(k) is not None
+            for k in (
+                "selected_vehicle_id",
+                "incident_date",
+                "incident_time",
+                "location",
+                "incident_type",
+                "description",
+            )
+        )
+        if not has_progress:
+            return None
+
+        from datetime import date as dt_date
+
+        inc_dt = (
+            dt_date.fromisoformat(state["incident_date"])
+            if state.get("incident_date")
+            else None
+        )
+        async with self.db.session() as sess:
+            draft = await upsert_draft_claim(
+                sess,
+                policy_id=policy_id,
+                caller_phone=state.get("caller_phone", ""),
+                call_sid=state.get("call_sid", "unknown"),
+                draft_claim_id=state.get("draft_claim_id"),
+                vehicle_id=state.get("selected_vehicle_id"),
+                incident_type=state.get("incident_type"),
+                incident_date=inc_dt,
+                incident_time=state.get("incident_time"),
+                location=state.get("location"),
+                description=state.get("description"),
+                other_driver_involved=state.get("other_driver_involved"),
+                other_driver_info_collected=state.get("other_driver_info_collected"),
+                vehicle_drivable=state.get("vehicle_drivable"),
+                photo_evidence_status=state.get("photo_evidence_status", "pending"),
+                policy_in_force=state.get("policy_in_force"),
+                mark_dropped=True,
+            )
+            return draft.claim_id

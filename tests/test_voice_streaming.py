@@ -44,10 +44,17 @@ def _test_settings(**overrides) -> Settings:
     defaults = dict(
         llm_provider="gemini",
         voice_model="gemini-3.1-flash-lite",
+        vision_model="gemini-4-hydrogen",
+        embedding_model="gemini-embedding-001",
         gemini_thinking_level="minimal",
         gemini_api_key="fake-key",
         openai_api_key="",
         anthropic_api_key="",
+        database_url="sqlite+aiosqlite:///:memory:",
+        twilio_account_sid="",
+        twilio_auth_token="",
+        twilio_verify_service_sid="",
+        demo_fallback_pin="2468",
         public_domain="",
         tts_provider="",
         tts_voice="",
@@ -67,9 +74,13 @@ def _test_settings(**overrides) -> Settings:
 @pytest.fixture(autouse=True)
 def reset_app_state():
     app.state.llm_override = None
+    app.state.db_override = None
+    app.state.db = None
     app.state.settings_override = _test_settings()
     yield
     app.state.llm_override = None
+    app.state.db_override = None
+    app.state.db = None
     app.state.settings_override = None
 
 
@@ -295,6 +306,7 @@ def test_end_call_blocked_when_reply_ends_with_question():
                 break
         assert not any(m["type"] == "end" for m in msgs)
 
+        # Follow-up "No" actually ends the call cleanly.
         ws.send_json({"type": "prompt", "voicePrompt": "No, thanks."})
         final = []
         while True:

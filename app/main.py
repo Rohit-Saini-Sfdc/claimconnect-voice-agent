@@ -1,7 +1,8 @@
-"""Step 4.3 — ClaimConnect Voice Agent: Live Streaming Sarah over Twilio Conversation Relay."""
+"""Milestone 2 — ClaimConnect Voice Agent: LangGraph + Guardrails + DB + Live Streaming Sarah."""
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from html import escape
 import json
 import logging
@@ -11,9 +12,13 @@ import time
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 
-from app.agent.llm_factory import VoiceLLMClient, build_voice_llm
-from app.agent.prompts import END_CALL_MARKER, SARAH_SYSTEM_PROMPT, WELCOME_GREETING
+from app.agent.graph import ClaimWorkflowOrchestrator
+from app.agent.llm_factory import ToolSpec, TurnEvent, VoiceLLMClient, build_voice_llm
+from app.agent.prompts import END_CALL_MARKER, WELCOME_GREETING
+from app.agent.state import ClaimAgentState, ClaimStage, initial_call_state
 from app.config import Settings, load_settings
+from app.db.database import Database
+from app.db.seed import mask_phone, normalize_phone, seed_baseline_data
 from app.telephony.silence_guard import SilenceGuard
 
 logging.basicConfig(
@@ -22,7 +27,30 @@ logging.basicConfig(
 )
 logger = logging.getLogger("claimconnect.voice")
 
-app = FastAPI(title="ClaimConnect Voice Agent", version="0.2.1-step4.3")
+
+class _LegacyReplyAdapter:
+    """Wraps simple stream_reply-only test doubles to satisfy stream_turn()."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.provider = getattr(inner, "provider", "fake")
+        self.model = getattr(inner, "model", "fake")
+
+    async def stream_reply(
+        self, messages: list[dict[str, str]], system_prompt: str
+    ) -> AsyncIterator[str]:
+        async for chunk in self._inner.stream_reply(messages, system_prompt):
+            yield chunk
+
+    async def stream_turn(
+        self,
+        messages: list[dict[str, str]],
+        system_prompt: str,
+        tools: list[ToolSpec] | None = None,
+    ) -> AsyncIterator[TurnEvent]:
+        async for chunk in self._inner.stream_reply(messages, system_prompt):
+            if chunk:
+                yield TurnEvent(kind="text", text=chunk)
 
 
 def _get_settings() -> Settings:
@@ -30,15 +58,56 @@ def _get_settings() -> Settings:
     return override if override is not None else load_settings()
 
 
+async def _ensure_db(settings: Settings) -> Database:
+    override = getattr(app.state, "db_override", None)
+    if override is not None:
+        return override
+    cached: Database | None = getattr(app.state, "db", None)
+    if cached is not None and cached.url != settings.database_url:
+        # Handle test settings_override switching DATABASE_URL cleanly
+        cached = None
+    if cached is None:
+        cached = Database(settings.database_url)
+        await cached.init_db()
+        async with cached.session() as sess:
+            await seed_baseline_data(sess)
+        app.state.db = cached
+    return cached
+
+
 def _get_llm(settings: Settings) -> VoiceLLMClient:
     override = getattr(app.state, "llm_override", None)
     if override is not None:
-        return override
+        if hasattr(override, "stream_turn"):
+            return override
+        return _LegacyReplyAdapter(override)
     cached = getattr(app.state, "llm_client", None)
     if cached is None:
         cached = build_voice_llm(settings)
         app.state.llm_client = cached
     return cached
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    settings = _get_settings()
+    db = await _ensure_db(settings)
+    logger.info(
+        "Database initialized (%s) and baseline policy data seeded",
+        "postgres" if db.is_postgres else "sqlite",
+    )
+    yield
+    cached: Database | None = getattr(_app.state, "db", None)
+    if cached is not None:
+        await cached.dispose()
+        _app.state.db = None
+
+
+app = FastAPI(
+    title="ClaimConnect Voice Agent",
+    version="0.3.0-milestone2",
+    lifespan=lifespan,
+)
 
 
 def _public_ws_url(request: Request, settings: Settings) -> str:
@@ -94,6 +163,7 @@ SHORT_COMPLETE_UTTERANCES = frozenset(
         "none",
         "correct",
         "right",
+        "skip",
     }
 )
 
@@ -140,23 +210,16 @@ def _strip_end_marker(text: str) -> tuple[str, bool]:
     return text, False
 
 
-async def _close_async_iter(stream_iter: AsyncIterator[str]) -> None:
-    aclose = getattr(stream_iter, "aclose", None)
-    if callable(aclose):
-        try:
-            await aclose()
-        except Exception:
-            pass
-
-
 @app.get("/health")
 async def health():
     settings = _get_settings()
+    db = await _ensure_db(settings)
     return {
         "status": "ok",
-        "step": "4.3-streaming-sarah",
+        "step": "milestone-2-langgraph-guardrails",
         "provider": settings.llm_provider,
         "model": settings.voice_model,
+        "database": "postgres" if db.is_postgres else "sqlite",
     }
 
 
@@ -193,15 +256,20 @@ async def twiml(request: Request):
 async def conversation_relay_ws(ws: WebSocket):
     await ws.accept()
     settings = _get_settings()
+    db = await _ensure_db(settings)
     llm = _get_llm(settings)
+    orchestrator = ClaimWorkflowOrchestrator(db=db, settings=settings, llm=llm)
 
     call_sid = "unknown"
-    history: list[dict[str, str]] = [
-        {"role": "assistant", "content": WELCOME_GREETING}
-    ]
+    caller_phone = ""
+    call_state: ClaimAgentState = initial_call_state(call_sid, caller_phone)
+    call_state["history"] = [{"role": "assistant", "content": WELCOME_GREETING}]
+
     active_task: asyncio.Task | None = None
     debounce_task: asyncio.Task | None = None
+    dtmf_task: asyncio.Task | None = None
     pending_prompts: list[str] = []
+    dtmf_buffer: list[str] = []
     send_lock = asyncio.Lock()
 
     async def send_json_safe(payload: dict) -> None:
@@ -216,7 +284,10 @@ async def conversation_relay_ws(ws: WebSocket):
 
     def record_checkin(text: str) -> None:
         logger.info("Silence guard spoke | callSid=%s | text=%r", call_sid, text)
-        history.append({"role": "assistant", "content": text})
+        call_state["history"] = [
+            *list(call_state.get("history") or []),
+            {"role": "assistant", "content": text},
+        ]
 
     silence_guard = SilenceGuard(
         send_text=send_whole_text,
@@ -234,204 +305,62 @@ async def conversation_relay_ws(ws: WebSocket):
             debounce_task.cancel()
         debounce_task = None
 
+    def cancel_dtmf_timer() -> None:
+        nonlocal dtmf_task
+        if dtmf_task and not dtmf_task.done():
+            dtmf_task.cancel()
+        dtmf_task = None
+
     def cancel_active_turn() -> None:
         nonlocal active_task
         if active_task and not active_task.done():
             active_task.cancel()
         active_task = None
 
-    async def _start_stream_first_chunk(
-        messages_snapshot: list[dict[str, str]],
-    ) -> tuple[AsyncIterator[str], str | None]:
-        stream_iter = llm.stream_reply(messages_snapshot, SARAH_SYSTEM_PROMPT).__aiter__()
-        try:
-            first_chunk = await stream_iter.__anext__()
-            return stream_iter, first_chunk
-        except StopAsyncIteration:
-            return stream_iter, None
-        except BaseException:
-            await _close_async_iter(stream_iter)
-            raise
-
-    async def _acquire_first_chunk_hedged(
-        messages_snapshot: list[dict[str, str]],
-    ) -> tuple[AsyncIterator[str], str | None, bool]:
-        """Fetch first token with a silent parallel hedge to mask upstream tail stalls."""
-        total_timeout = max(0.05, settings.llm_first_token_timeout_sec)
-        hedge_delay = min(settings.llm_hedge_delay_sec, total_timeout)
-        deadline = time.perf_counter() + total_timeout
-
-        primary = asyncio.create_task(_start_stream_first_chunk(messages_snapshot))
-        hedge: asyncio.Task | None = None
-
-        async def _cleanup_task(task: asyncio.Task | None) -> None:
-            if task is None:
-                return
-            if not task.done():
-                task.cancel()
-                try:
-                    await task
-                except BaseException:
-                    return
-            elif not task.cancelled():
-                try:
-                    loser_iter, _ = task.result()
-                    await _close_async_iter(loser_iter)
-                except BaseException:
-                    pass
-
-        try:
-            done, _ = await asyncio.wait({primary}, timeout=hedge_delay)
-            if primary in done:
-                exc = primary.exception()
-                if exc is None:
-                    stream_iter, first_chunk = primary.result()
-                    return stream_iter, first_chunk, False
-                # Primary errored quickly; try a single clean retry if budget remains.
-                remaining = deadline - time.perf_counter()
-                if remaining <= 0:
-                    raise exc
-                logger.warning(
-                    "Primary LLM stream failed (%s) | callSid=%s | retrying silently",
-                    exc,
-                    call_sid,
-                )
-                hedge = asyncio.create_task(_start_stream_first_chunk(messages_snapshot))
-                stream_iter, first_chunk = await asyncio.wait_for(hedge, timeout=remaining)
-                return stream_iter, first_chunk, True
-
-            remaining = deadline - time.perf_counter()
-            if remaining <= 0:
-                await _cleanup_task(primary)
-                raise asyncio.TimeoutError()
-
-            logger.warning(
-                "LLM TTFT >%.1fs | callSid=%s | launching silent hedged retry",
-                hedge_delay,
-                call_sid,
-            )
-            hedge = asyncio.create_task(_start_stream_first_chunk(messages_snapshot))
-            pending = {primary, hedge}
-
-            while pending:
-                remaining = deadline - time.perf_counter()
-                if remaining <= 0:
-                    for t in pending:
-                        await _cleanup_task(t)
-                    raise asyncio.TimeoutError()
-
-                done_set, pending = await asyncio.wait(
-                    pending,
-                    timeout=remaining,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if not done_set:
-                    for t in pending:
-                        await _cleanup_task(t)
-                    raise asyncio.TimeoutError()
-
-                last_exc: BaseException | None = None
-                for finished in done_set:
-                    exc = finished.exception()
-                    if exc is None:
-                        stream_iter, first_chunk = finished.result()
-                        for loser in pending:
-                            await _cleanup_task(loser)
-                        for other_done in done_set:
-                            if other_done is not finished:
-                                await _cleanup_task(other_done)
-                        return stream_iter, first_chunk, (finished is hedge)
-                    last_exc = exc
-
-                if not pending and last_exc is not None:
-                    raise last_exc
-
-            raise asyncio.TimeoutError()
-        except asyncio.CancelledError:
-            await _cleanup_task(primary)
-            await _cleanup_task(hedge)
-            raise
-
-    async def _stream_reply(
-        messages_snapshot: list[dict[str, str]],
-        t0: float,
-    ) -> tuple[str, bool, float | None, bool]:
+    async def run_workflow_turn(user_text: str) -> None:
+        nonlocal call_state
+        t0 = time.perf_counter()
         marker_len = len(END_CALL_MARKER)
-        buffer = ""
-        spoken_parts: list[str] = []
+        stream_buf = ""
+        streamed_parts: list[str] = []
+        first_token_ms: float | None = None
 
-        stream_iter, first_chunk, won_by_hedge = await _acquire_first_chunk_hedged(
-            messages_snapshot
-        )
-        if first_chunk is None:
-            await _close_async_iter(stream_iter)
-            await send_json_safe({"type": "text", "token": "", "last": True})
-            return "", False, None, won_by_hedge
-
-        first_token_ms = (time.perf_counter() - t0) * 1000
-        try:
-            buffer += first_chunk
-            if len(buffer) > marker_len:
-                emit = buffer[:-marker_len]
-                buffer = buffer[-marker_len:]
+        async def on_token(chunk: str) -> None:
+            nonlocal stream_buf, first_token_ms
+            if first_token_ms is None:
+                first_token_ms = (time.perf_counter() - t0) * 1000
+            stream_buf += chunk
+            if len(stream_buf) > marker_len:
+                emit = stream_buf[:-marker_len]
+                stream_buf = stream_buf[-marker_len:]
                 if emit:
-                    spoken_parts.append(emit)
+                    streamed_parts.append(emit)
                     await send_json_safe({"type": "text", "token": emit, "last": False})
 
-            async for chunk in stream_iter:
-                buffer += chunk
-                if len(buffer) > marker_len:
-                    emit = buffer[:-marker_len]
-                    buffer = buffer[-marker_len:]
-                    if emit:
-                        spoken_parts.append(emit)
-                        await send_json_safe(
-                            {"type": "text", "token": emit, "last": False}
-                        )
-        except asyncio.CancelledError:
-            partial = "".join(spoken_parts).strip()
-            if partial:
-                history.append({"role": "assistant", "content": partial})
-            raise
-        finally:
-            await _close_async_iter(stream_iter)
-
-        tail, should_end = _strip_end_marker(buffer)
-        if tail:
-            spoken_parts.append(tail)
-        await send_json_safe({"type": "text", "token": tail, "last": True})
-        return "".join(spoken_parts).strip(), should_end, first_token_ms, won_by_hedge
-
-    async def run_streaming_turn(user_text: str) -> None:
-        _append_user_message(history, user_text)
-        messages_snapshot = list(history)
-        t0 = time.perf_counter()
-
         try:
-            full_reply, should_end, first_token_ms, won_by_hedge = await _stream_reply(
-                messages_snapshot, t0
+            updated_state = await orchestrator.run_turn(
+                call_state, user_text, on_token=on_token
             )
+            call_state = updated_state
 
-            if full_reply:
-                history.append({"role": "assistant", "content": full_reply})
+            full_reply = (call_state.get("reply_text") or "").strip()
+            should_end = bool(call_state.get("end_call", False))
 
-            # Never disconnect in the same turn Sarah asks the caller a question.
-            ended_with_question = full_reply.rstrip().endswith("?")
-            if should_end and ended_with_question:
-                logger.info(
-                    "Blocked premature [[END_CALL]] on question turn | callSid=%s",
-                    call_sid,
-                )
-                should_end = False
+            if streamed_parts or stream_buf:
+                tail, _ = _strip_end_marker(stream_buf)
+                await send_json_safe({"type": "text", "token": tail, "last": True})
+            else:
+                await send_whole_text(full_reply)
 
             total_ms = (time.perf_counter() - t0) * 1000
             logger.info(
-                "Sarah replied | callSid=%s | model=%s | ttft=%.0fms | total=%.0fms | hedged=%s | end=%s | text=%r",
+                "Sarah replied | callSid=%s | stage=%s | verified=%s | tools=%s | ttft=%.0fms | total=%.0fms | end=%s | text=%r",
                 call_sid,
-                llm.model,
+                call_state.get("stage"),
+                call_state.get("is_verified"),
+                call_state.get("tools_called")[-3:] if call_state.get("tools_called") else [],
                 first_token_ms or total_ms,
                 total_ms,
-                won_by_hedge,
                 should_end,
                 full_reply,
             )
@@ -440,22 +369,37 @@ async def conversation_relay_ws(ws: WebSocket):
                 silence_guard.cancel()
                 await send_end()
             else:
-                wrapup = "anything else" in full_reply.lower()
+                wrapup = (
+                    call_state.get("stage") == ClaimStage.WRAP_UP.value
+                    or "anything else" in full_reply.lower()
+                )
                 silence_guard.arm(wrapup=wrapup, spoken_text=full_reply)
 
         except asyncio.CancelledError:
+            partial = "".join(streamed_parts).strip()
+            hist = list(call_state.get("history") or [])
+            _append_user_message(hist, user_text)
+            if partial:
+                hist.append({"role": "assistant", "content": partial})
+            call_state["history"] = hist
             logger.info("Streaming turn cancelled (barge-in) | callSid=%s", call_sid)
             raise
         except asyncio.TimeoutError:
             logger.error("LLM turn timed out (primary + hedge) | callSid=%s", call_sid)
             fallback = "Sorry about the delay — could you say that one more time for me?"
-            history.append({"role": "assistant", "content": fallback})
+            call_state["history"] = [
+                *list(call_state.get("history") or []),
+                {"role": "assistant", "content": fallback},
+            ]
             await send_whole_text(fallback)
             silence_guard.arm(wrapup=False, spoken_text=fallback)
         except Exception as exc:
-            logger.exception("LLM turn failed | callSid=%s | err=%s", call_sid, exc)
+            logger.exception("Workflow turn failed | callSid=%s | err=%s", call_sid, exc)
             fallback = "Sorry, I hit a quick snag on my end. Could you say that one more time?"
-            history.append({"role": "assistant", "content": fallback})
+            call_state["history"] = [
+                *list(call_state.get("history") or []),
+                {"role": "assistant", "content": fallback},
+            ]
             await send_whole_text(fallback)
             silence_guard.arm(wrapup=False, spoken_text=fallback)
 
@@ -471,7 +415,24 @@ async def conversation_relay_ws(ws: WebSocket):
             return
         logger.info("Dispatching caller turn | callSid=%s | text=%r", call_sid, combined)
         cancel_active_turn()
-        active_task = asyncio.create_task(run_streaming_turn(combined))
+        active_task = asyncio.create_task(run_workflow_turn(combined))
+
+    async def flush_dtmf_buffer(delay_sec: float = 0.0) -> None:
+        nonlocal active_task
+        if delay_sec > 0:
+            try:
+                await asyncio.sleep(delay_sec)
+            except asyncio.CancelledError:
+                return
+        digits = "".join(dtmf_buffer).strip()
+        dtmf_buffer.clear()
+        if not digits:
+            return
+        logger.info("Submitting DTMF digits | callSid=%s | len=%d", call_sid, len(digits))
+        cancel_active_turn()
+        active_task = asyncio.create_task(
+            run_workflow_turn(f"My verification code is {digits}.")
+        )
 
     logger.info("ConversationRelay WebSocket connected")
 
@@ -483,9 +444,13 @@ async def conversation_relay_ws(ws: WebSocket):
 
             if event_type == "setup":
                 call_sid = event.get("callSid", "unknown")
+                caller_phone = normalize_phone(event.get("from", "") or event.get("caller", ""))
+                call_state = initial_call_state(call_sid, caller_phone)
+                call_state["history"] = [{"role": "assistant", "content": WELCOME_GREETING}]
                 logger.info(
-                    "Call setup | callSid=%s | provider=%s | model=%s",
+                    "Call setup | callSid=%s | from=%s | provider=%s | model=%s",
                     call_sid,
+                    mask_phone(caller_phone),
                     llm.provider,
                     llm.model,
                 )
@@ -511,7 +476,7 @@ async def conversation_relay_ws(ws: WebSocket):
                 if delay_sec <= 0:
                     pending_prompts.clear()
                     cancel_active_turn()
-                    active_task = asyncio.create_task(run_streaming_turn(combined_preview))
+                    active_task = asyncio.create_task(run_workflow_turn(combined_preview))
                 else:
                     cancel_active_turn()
                     debounce_task = asyncio.create_task(flush_debounced_prompts(delay_sec))
@@ -522,10 +487,12 @@ async def conversation_relay_ws(ws: WebSocket):
                 silence_guard.cancel()
                 cancel_active_turn()
                 if heard:
-                    if history and history[-1]["role"] == "assistant":
-                        history[-1]["content"] = heard
+                    hist = list(call_state.get("history") or [])
+                    if hist and hist[-1]["role"] == "assistant":
+                        hist[-1] = {"role": "assistant", "content": heard}
                     else:
-                        history.append({"role": "assistant", "content": heard})
+                        hist.append({"role": "assistant", "content": heard})
+                    call_state["history"] = hist
 
             elif event_type == "dtmf":
                 digit = str(event.get("digit", "")).strip()
@@ -533,18 +500,38 @@ async def conversation_relay_ws(ws: WebSocket):
                 silence_guard.cancel()
                 cancel_debounce()
                 pending_prompts.clear()
-                if digit:
-                    cancel_active_turn()
-                    active_task = asyncio.create_task(
-                        run_streaming_turn(f"[Caller pressed keypad digit {digit}]")
-                    )
+                if not digit:
+                    continue
+                if digit == "#":
+                    cancel_dtmf_timer()
+                    if dtmf_buffer:
+                        dtmf_task = asyncio.create_task(flush_dtmf_buffer(0.0))
+                else:
+                    dtmf_buffer.append(digit)
+                    expected_len = 6 if call_state.get("otp_sent") else 4
+                    cancel_dtmf_timer()
+                    if len(dtmf_buffer) >= expected_len:
+                        dtmf_task = asyncio.create_task(flush_dtmf_buffer(0.0))
+                    else:
+                        dtmf_task = asyncio.create_task(flush_dtmf_buffer(1.8))
 
             else:
                 logger.info("Other event | callSid=%s | type=%s", call_sid, event_type)
 
     except WebSocketDisconnect:
-        logger.info("Call disconnected | callSid=%s", call_sid)
+        logger.info("Call disconnected | callSid=%s | stage=%s", call_sid, call_state.get("stage"))
     finally:
         silence_guard.cancel()
         cancel_debounce()
+        cancel_dtmf_timer()
         cancel_active_turn()
+        try:
+            draft_id = await orchestrator.persist_dropped_draft_if_needed(call_state)
+            if draft_id:
+                logger.info(
+                    "Saved dropped-call draft (J6) | callSid=%s | draft_id=%s",
+                    call_sid,
+                    draft_id,
+                )
+        except Exception as exc:
+            logger.warning("Failed to persist dropped draft: %s", exc)

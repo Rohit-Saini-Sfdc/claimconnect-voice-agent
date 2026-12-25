@@ -16,7 +16,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 | Step 1 | Enroll in Hackathon & Set Up Twilio Account | Done | 2026-12-24 |
 | Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Number Ready (Promo Pending Jan 5) | 2026-12-24 |
 | Step 3 | Requirements, Specs & Technical Design (FRD → Specs → Tech Design) | Complete — Ready for Final Review | 2026-12-24 |
-| Step 4 | Incremental Build & Local End-to-End Call Testing | In Progress (Step 4.3 Streaming Sarah Live) | 2026-12-24 |
+| Step 4 | Incremental Build & Local End-to-End Call Testing | In Progress (Milestone 2 LangGraph + DB + Guardrails Live) | 2026-12-24 |
 | Step 5 | Deployment, Observability & Evals | Pending | — |
 | Step 6 | Demo Video & Devpost Submission | Pending | — |
 
@@ -91,7 +91,12 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 - [x] **4.3 — Live Streaming Sarah + Barge-In + Anti-Loop Silence Guard:**
   - Benchmarked Gemini streaming TTFT live (`gemini-3.1-flash-lite` `minimal` = **348ms warm TTFT**, `gemini-3.5-flash-lite` = 510ms, `gemini-4-hydrogen` `budget=0` = 1,541ms) — chose `gemini-3.1-flash-lite` default for sub-second voice turns while reserving `gemini-4-hydrogen` for MMS vision.
   - Added `app/config.py`, `app/agent/prompts.py`, `app/agent/llm_factory.py` (Gemini default, OpenAI/Claude swap), `app/telephony/silence_guard.py`, upgraded `app/main.py` for token streaming, `interrupt` cancellation, and `[[END_CALL]]` clean hang-up, plus offline pytest suite (`tests/test_voice_streaming.py`).
-- [ ] **4.4 — Live AI Phone Call QA:** Redial `+1 507 690 6958` and test natural conversation, safety-first question, mid-sentence interruption, silence check-in, and clean goodbye hang-up.
+- [x] **4.4 — Milestone 2: LangGraph State Machine, Authoritative DB & Guardrails (`GR-01`–`GR-05`):**
+  - Added async SQLAlchemy ORM layer (`app/db/database.py`, `app/db/models.py`, `app/db/seed.py`) with normalized `policies`, `policy_coverages`, `policy_participants`, `vehicles`, `policy_doc_chunks`, `claims`, `confirmation_digests`, `photo_evidence`, `guardrail_audit_events`, `callback_requests`, and `call_telemetry` tables (SQLite locally; seamless PostgreSQL + `pgvector` on Railway via `DATABASE_URL`).
+  - Added core services (`verification_service.py` hybrid Twilio Verify OTP + DTMF/spoken fallback PIN `2468`, `policy_service.py` cold-call 2-vehicle auto-provisioning + active date/limit checks + role auth, `claim_service.py` natural date parser + draft recovery + duplicate detection + SHA-256 confirmation digests + sequential `CLM-XXXX`, `rag_service.py` batch `gemini-embedding-001` grounded policy wording search, `audit_service.py`).
+  - Built 18-stage LangGraph `StateGraph` (`app/agent/state.py`, `app/agent/graph.py`, `app/agent/tool_registry.py`) enforcing `GR-01`–`GR-05` deterministically in Python, wired into `app/main.py` with DTMF keypad PIN buffering and dropped-call draft persistence (`J6`).
+  - Verified **21/21 automated pytest tests passing** (`tests/test_milestone2_workflow.py` + `tests/test_voice_streaming.py`) plus a full 8-turn live Gemini end-to-end smoke test producing `CLM-1001` in 578–1,637ms per turn.
+- [ ] **4.5 — Milestone 3: Mid-Call MMS Vision + Live Adjuster Dashboard + Mem0:** Next stage after live phone test of Milestone 2.
 
 ---
 

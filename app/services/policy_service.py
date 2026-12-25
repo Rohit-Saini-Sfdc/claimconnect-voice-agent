@@ -1,0 +1,228 @@
+"""Authoritative SQL policy, coverage limits, active date, vehicle, and role verification (FR-05, FR-15, FR-16, FR-17)."""
+
+from datetime import date
+import re
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import Policy, PolicyCoverage, PolicyParticipant, Vehicle
+from app.db.seed import normalize_phone, provision_demo_policy_for_caller
+
+
+async def load_or_provision_caller_policy(
+    session: AsyncSession,
+    caller_phone: str,
+    holder_name: str | None = None,
+) -> dict[str, Any]:
+    """Load verified caller's policy & role from SQL, or auto-provision demo policy (FR-05)."""
+    normalized = normalize_phone(caller_phone)
+    participant = (
+        await session.execute(
+            select(PolicyParticipant).where(PolicyParticipant.caller_phone == normalized)
+        )
+    ).scalar_one_or_none()
+
+    if participant is None:
+        policy, participant, vehicles = await provision_demo_policy_for_caller(
+            session, normalized, holder_name=holder_name
+        )
+    else:
+        policy = (
+            await session.execute(
+                select(Policy).where(Policy.policy_id == participant.policy_id)
+            )
+        ).scalar_one()
+        vehicles = list(
+            (
+                await session.execute(
+                    select(Vehicle).where(Vehicle.policy_id == policy.policy_id)
+                )
+            ).scalars().all()
+        )
+
+    coverages = list(
+        (
+            await session.execute(
+                select(PolicyCoverage).where(PolicyCoverage.policy_id == policy.policy_id)
+            )
+        ).scalars().all()
+    )
+
+    active_vehicles = [v for v in vehicles if v.active]
+    today = date.today()
+    currently_active = (
+        policy.status == "active"
+        and policy.effective_date <= today <= policy.expiration_date
+    )
+
+    return {
+        "policy_id": policy.policy_id,
+        "policy_number": policy.policy_number,
+        "status": policy.status,
+        "currently_active": currently_active,
+        "effective_date": policy.effective_date.isoformat(),
+        "expiration_date": policy.expiration_date.isoformat(),
+        "status_changed_on": (
+            policy.status_changed_on.isoformat() if policy.status_changed_on else None
+        ),
+        "is_demo_provisioned": policy.is_demo_provisioned,
+        "holder_name": participant.holder_name,
+        "role": participant.role,
+        "can_manage_claims": participant.can_manage_claims,
+        "vehicles": [
+            {
+                "vehicle_id": v.vehicle_id,
+                "year": v.year,
+                "make": v.make,
+                "model": v.model,
+                "display_name": v.display_name,
+                "vin_last4": v.vin_last4,
+                "coverage_start_date": v.coverage_start_date.isoformat(),
+                "coverage_end_date": (
+                    v.coverage_end_date.isoformat() if v.coverage_end_date else None
+                ),
+                "active": v.active,
+            }
+            for v in active_vehicles
+        ],
+        "coverages": [
+            {
+                "coverage_type": c.coverage_type,
+                "included": c.included,
+                "limit_amount_usd": c.limit_amount_usd,
+                "per_day_limit_usd": c.per_day_limit_usd,
+                "max_days": c.max_days,
+                "deductible_usd": c.deductible_usd,
+            }
+            for c in coverages
+        ],
+    }
+
+
+async def get_policy_by_id(session: AsyncSession, policy_id: str) -> Policy | None:
+    return (
+        await session.execute(select(Policy).where(Policy.policy_id == policy_id))
+    ).scalar_one_or_none()
+
+
+async def get_active_vehicles(session: AsyncSession, policy_id: str) -> list[Vehicle]:
+    return list(
+        (
+            await session.execute(
+                select(Vehicle).where(
+                    Vehicle.policy_id == policy_id, Vehicle.active.is_(True)
+                )
+            )
+        ).scalars().all()
+    )
+
+
+async def get_policy_coverages(
+    session: AsyncSession, policy_id: str
+) -> list[PolicyCoverage]:
+    return list(
+        (
+            await session.execute(
+                select(PolicyCoverage).where(PolicyCoverage.policy_id == policy_id)
+            )
+        ).scalars().all()
+    )
+
+
+async def update_participant_name(
+    session: AsyncSession,
+    policy_id: str,
+    caller_phone: str,
+    holder_name: str,
+) -> None:
+    cleaned = holder_name.strip()
+    if not cleaned:
+        return
+    normalized = normalize_phone(caller_phone)
+    participant = (
+        await session.execute(
+            select(PolicyParticipant).where(
+                PolicyParticipant.policy_id == policy_id,
+                PolicyParticipant.caller_phone == normalized,
+            )
+        )
+    ).scalar_one_or_none()
+    if participant is not None:
+        participant.holder_name = cleaned[:120]
+        await session.flush()
+
+
+def match_active_vehicle(
+    vehicles: list[Vehicle],
+    query: str,
+) -> Vehicle | None:
+    """Match caller's spoken choice strictly against active policy vehicles (FR-15)."""
+    q = (query or "").strip().lower()
+    if not q or not vehicles:
+        return None
+
+    # Exact vehicle_id or VIN last 4 match
+    for v in vehicles:
+        if q == v.vehicle_id.lower() or (v.vin_last4 and v.vin_last4.lower() in q):
+            return v
+
+    # Ordinal match ("first", "second")
+    if ("first" in q or q == "1") and len(vehicles) >= 1:
+        return vehicles[0]
+    if ("second" in q or q == "2") and len(vehicles) >= 2:
+        return vehicles[1]
+
+    # Token overlap scoring on year / make / model
+    q_tokens = set(re.findall(r"[a-z0-9]+", q))
+    best: Vehicle | None = None
+    best_score = 0
+    tied = False
+    for v in vehicles:
+        v_tokens = set(re.findall(r"[a-z0-9]+", v.display_name.lower()))
+        score = len(q_tokens & v_tokens)
+        if score > best_score:
+            best = v
+            best_score = score
+            tied = False
+        elif score > 0 and score == best_score:
+            tied = True
+
+    return best if (best is not None and best_score >= 1 and not tied) else None
+
+
+def evaluate_policy_in_force(
+    policy: Policy,
+    incident_date: date,
+    vehicle: Vehicle | None = None,
+) -> tuple[bool, str]:
+    """Deterministic SQL date & status check on incident_date (FR-16)."""
+    if policy.status != "active":
+        return (
+            False,
+            f"Policy {policy.policy_number} status is '{policy.status}' "
+            f"(effective {policy.effective_date} to {policy.expiration_date}).",
+        )
+    if not (policy.effective_date <= incident_date <= policy.expiration_date):
+        return (
+            False,
+            f"Incident date {incident_date} falls outside policy effective dates "
+            f"({policy.effective_date} to {policy.expiration_date}).",
+        )
+    if vehicle is not None:
+        if not vehicle.active:
+            return False, f"Vehicle {vehicle.display_name} is inactive on policy."
+        if incident_date < vehicle.coverage_start_date:
+            return (
+                False,
+                f"Incident date {incident_date} predates vehicle coverage start "
+                f"({vehicle.coverage_start_date}).",
+            )
+        if vehicle.coverage_end_date and incident_date > vehicle.coverage_end_date:
+            return (
+                False,
+                f"Incident date {incident_date} is after vehicle coverage ended "
+                f"({vehicle.coverage_end_date}).",
+            )
+    return True, "Policy and vehicle were active on the incident date."

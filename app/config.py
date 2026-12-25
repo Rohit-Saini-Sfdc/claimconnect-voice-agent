@@ -12,10 +12,17 @@ load_dotenv()
 class Settings:
     llm_provider: str
     voice_model: str
+    vision_model: str
+    embedding_model: str
     gemini_thinking_level: str
     gemini_api_key: str
     openai_api_key: str
     anthropic_api_key: str
+    database_url: str
+    twilio_account_sid: str
+    twilio_auth_token: str
+    twilio_verify_service_sid: str
+    demo_fallback_pin: str
     public_domain: str
     tts_provider: str
     tts_voice: str
@@ -34,10 +41,19 @@ def load_settings() -> Settings:
     return Settings(
         llm_provider=os.getenv("LLM_PROVIDER", "gemini").strip().lower(),
         voice_model=os.getenv("VOICE_MODEL", "gemini-3.1-flash-lite").strip(),
+        vision_model=os.getenv("VISION_MODEL", "gemini-4-hydrogen").strip(),
+        embedding_model=os.getenv("EMBEDDING_MODEL", "gemini-embedding-001").strip(),
         gemini_thinking_level=os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip().lower(),
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
+        database_url=os.getenv(
+            "DATABASE_URL", "sqlite+aiosqlite:///./data/claimconnect.db"
+        ).strip(),
+        twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", "").strip(),
+        twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", "").strip(),
+        twilio_verify_service_sid=os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip(),
+        demo_fallback_pin=os.getenv("DEMO_FALLBACK_PIN", "2468").strip() or "2468",
         public_domain=os.getenv("PUBLIC_DOMAIN", "").strip(),
         tts_provider=os.getenv("TTS_PROVIDER", "").strip(),
         tts_voice=os.getenv("TTS_VOICE", "").strip(),
