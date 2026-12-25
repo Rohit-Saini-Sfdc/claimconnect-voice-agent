@@ -21,6 +21,13 @@ Through a **2-step handshake** configured on your Twilio phone number:
 - **Twilio handles:** Phone number/PSTN routing, Speech-to-Text (STT), Text-to-Speech (TTS), turn-taking, barge-in interruption detection, DTMF keypad detection, Verify OTP delivery, and inbound MMS hosting.
 - **Our Python/FastAPI + LangGraph code handles:** WebSocket session orchestration, caller verification logic, PostgreSQL policy/vehicle/claim CRUD, deterministic compliance guardrails (`GR-01`–`GR-05`), mid-call MMS vision analysis, `pgvector` policy RAG, Mem0 memory, LangSmith tracing/evals, and the Live Adjuster Review Dashboard.
 
+#### Q2b: What is Twilio Conversation Relay, and how does it differ from Twilio Agent Connect (TAC) and Media Streams?
+| Product | What Twilio Handles | What You Build | Best Fit |
+| --- | --- | --- | --- |
+| **Conversation Relay** *(this repo)* | **STT, TTS, turn-taking, barge-in, DTMF** — exchanges **plain text JSON** over WebSocket | Your own FastAPI WebSocket server + LangGraph + any text LLM (Gemini, OpenAI, Claude) | Full control over orchestration, deterministic guardrails, streaming & evals |
+| **Twilio Agent Connect (TAC)** | Higher-level SDK (`TACServer`) + hosted **Conversation Memory** + multi-channel glue (Voice, SMS, WhatsApp) | Minimal config/hooks (~100 lines) wired to providers like OpenAI `gpt-live-1`, AWS, GCP, or Azure | Fastest managed setup, less control over custom backend plumbing |
+| **Media Streams** | **Raw audio bytes** over WebSocket | Full audio bridge (e.g., to native speech-to-speech models like OpenAI Realtime) | Low-level speech-to-speech pipelines |
+
 #### Q3: How does texting a photo via MMS mid-call connect to the live voice call?
 Our FastAPI process hosts both `WSS /ws` (voice) and `POST /mms` (Twilio Messaging webhook) and maintains an `ActiveCallRegistry` keyed by normalized caller phone number (`E.164`). When the caller texts a photo to the same hotline number (`+1 507 690 6958`), `/mms` matches `From` to the active call, immediately pushes a spoken filler (*"Got your photo — give me just a second to take a look"*) to prevent dead air, downloads the photo using Twilio credentials, runs observable-only vision analysis (`GR-03`), attaches it to the claim, updates the Live Dashboard, and lets Sarah describe what she sees aloud.
 
