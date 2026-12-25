@@ -1,0 +1,14 @@
+# Environments & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local runtime data & OS
+.data/
+.DS_Store

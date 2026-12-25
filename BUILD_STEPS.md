@@ -16,7 +16,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 | Step 1 | Enroll in Hackathon & Set Up Twilio Account | Done | 2026-12-24 |
 | Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Number Ready (Promo Pending Jan 5) | 2026-12-24 |
 | Step 3 | Requirements, Specs & Technical Design (FRD → Specs → Tech Design) | Complete — Ready for Final Review | 2026-12-24 |
-| Step 4 | Incremental Build & Local End-to-End Call Testing | Pending | — |
+| Step 4 | Incremental Build & Local End-to-End Call Testing | In Progress (Step 4.1 Echo Server Ready) | 2026-12-24 |
 | Step 5 | Deployment, Observability & Evals | Pending | — |
 | Step 6 | Demo Video & Devpost Submission | Pending | — |
 
@@ -81,10 +81,17 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 
 ---
 
-## Upcoming Steps *(Will Be Detailed One Step at a Time)*
+## Step 4: Incremental Build & Local Phone Testing
+**Status:** In Progress *(2026-12-24)*
 
-### Step 4: Incremental Build & Local Phone Testing
-- Build step-by-step (starting with a minimal Conversation Relay echo/hello call before adding LangGraph, verification, mid-call MMS vision, DB writes, and SMS receipt).
+- [x] **4.1 — Walking Skeleton ("Hello World" Live Call Echo):**
+  - Added `.gitignore`, MIT `LICENSE`, minimal `requirements.txt`, `.env.example`, `app/main.py` (`/health`, `/twiml`, `/ws` Conversation Relay echo + DTMF + `"goodbye"` auto-disconnect), and `tests/test_step4_1.py` (3/3 passing).
+  - Running locally on port `8765` behind a Cloudflare quick tunnel to verify real PSTN phone call connectivity before adding Gemini, LangGraph, or Postgres.
+- [ ] **4.2 — Live Phone Call Test:** Dial `+1 507 690 6958`, press any key after trial prompt, verify greeting, echo, DTMF, and clean `"goodbye"` disconnect.
+
+---
+
+## Upcoming Steps *(Will Be Detailed One Step at a Time)*
 
 ### Step 5: Deployment, Observability & Automated Evals
 - Deploy public HTTPS/WSS service, connect Twilio production webhooks, verify LangSmith traces and safety/guardrail evals.
