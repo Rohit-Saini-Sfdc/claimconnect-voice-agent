@@ -105,14 +105,20 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 **Can you name it anything?** Yes — set `DATABASE_URL` in your local `.env` to any folder and `.db` filename you prefer (e.g., `sqlite+aiosqlite:///./data/my_claims.db`). `app/db/database.py` creates the directory and file automatically, and `.gitignore` ignores `data/` and `*.db` so local test data is never committed. In production on **Railway**, swap `DATABASE_URL` to Railway's managed **PostgreSQL** URL (`postgresql+psycopg://...`) with zero code changes.
 
+#### Q15: What is the SQLAlchemy ORM layer, and why do we use it?
+**ORM (Object-Relational Mapper)** translates between Python objects and relational database tables so we don't have to hand-write dialect-specific raw SQL strings everywhere:
+- **Tables as classes (`app/db/models.py`):** Each Python class (`Policy`, `PolicyCoverage`, `Vehicle`, `Claim`, `GuardrailAuditEvent`) maps to a database table, and its typed attributes map to columns.
+- **Pythonic queries:** Calls like `session.add(claim)` and `select(Policy).where(...)` are compiled into safe, parameterized SQL automatically.
+- **Why we chose SQLAlchemy 2.0:** (1) **Zero-rewrite portability** between local **SQLite** and production **Railway PostgreSQL** via `DATABASE_URL`, (2) **non-blocking async I/O** (`AsyncSession`) during live voice WebSockets, and (3) built-in schema creation and SQL-injection protection.
+
 ---
 
 ### 4. Hackathon & Judge Testing
 
-#### Q15: How can a Devpost judge call the hotline cold without pre-registering?
+#### Q16: How can a Devpost judge call the hotline cold without pre-registering?
 When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
-#### Q16: What Twilio Voice AI Hackathon rules must we remember?
+#### Q17: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.
