@@ -42,13 +42,14 @@ A living record of every major product, architecture, and infrastructure decisio
 ---
 
 ### DEC-02: LLM & Vision Provider Strategy
-- **Decision:** Build a **model-agnostic factory** (`app/agent/llm_factory.py`) defaulting to **Google Gemini** (`gemini-2.5-flash` / latest Flash) for both streaming voice and MMS vision, with 1-env-var swap to **OpenAI** (`gpt-4.1` / `gpt-4.1-mini`) or **Anthropic** (`claude-sonnet`).
+- **Decision:** Build a **model-agnostic factory** (`app/agent/llm_factory.py`) defaulting to **Google Gemini 4 (`gemini-4-hydrogen`)** for streaming voice and MMS vision (with `gemini-embedding-001` for RAG), and 1-env-var swap to **OpenAI** (`gpt-4.1` / `gpt-4.1-mini`) or **Anthropic** (`claude-sonnet`).
 - **Owner:** Rohit Kumar Saini
 - **Alternatives Considered:**
-  1. *OpenAI-only (`gpt-4.1` / `gpt-4o`)* — Strong tool reliability, higher API cost during heavy dev/eval runs.
-  2. *Claude-only* — Great tone and safety adherence, higher cost and slightly higher TTFT for voice.
-  3. *OpenAI Realtime Speech-to-Speech* — Very low latency, locks architecture tightly to one vendor and bypasses standard LangGraph streaming pipelines.
-- **Why:** Gemini delivers fast streaming TTFT, native multimodal vision, and low cost (ideal for 19-case eval loops), while keeping the codebase provider-agnostic lets us benchmark Gemini vs. OpenAI in LangSmith — an even stronger FDE story.
+  1. *Gemini 4 Live (`gemini-4-live`) + Twilio Media Streams* — Ultra-low speech-to-speech latency with native 8kHz telephony VAD and 2,000+ voices, but requires a custom Twilio μ-law ↔ PCM audio bridge and locks the voice channel to one vendor.
+  2. *OpenAI-only (`gpt-4.1` / `gpt-4o`)* — Strong tool reliability, higher API cost during heavy dev/eval runs.
+  3. *Claude-only* — Great tone and safety adherence, higher cost and slightly higher TTFT for voice.
+  4. *OpenAI Realtime Speech-to-Speech* — Very low latency, locks architecture tightly to one vendor and bypasses standard LangGraph streaming pipelines.
+- **Why:** `gemini-4-hydrogen` delivers fast streaming TTFT, strong agentic tool calling, native multimodal vision, and low cost (ideal for 19-case eval loops), while keeping the codebase provider-agnostic lets us benchmark Gemini 4 vs. OpenAI in LangSmith without writing raw audio codec bridges.
 - **Review:** Approved `2026-12-24`. Revisit after Milestone 1–2 LangSmith latency and tool-calling accuracy benchmarks.
 
 ---

@@ -28,9 +28,10 @@ Through a **2-step handshake** configured on your Twilio phone number:
 | **Twilio Agent Connect (TAC)** | Higher-level SDK (`TACServer`) + hosted **Conversation Memory** + multi-channel glue (Voice, SMS, WhatsApp) | Minimal config/hooks (~100 lines) wired to providers like OpenAI `gpt-live-1`, AWS, GCP, or Azure | Fastest managed setup, less control over custom backend plumbing |
 | **Media Streams** | **Raw audio bytes** over WebSocket | Full audio bridge (e.g., to native speech-to-speech models like OpenAI Realtime) | Low-level speech-to-speech pipelines |
 
-#### Q2c: Do we use a speech-to-speech "Live" LLM, or a standard streaming text LLM — and what about STT/TTS latency?
-- **Standard fast-streaming text LLM (NOT a speech-to-speech Live model):** Because Twilio Conversation Relay handles STT and TTS, our FastAPI server receives **plain text JSON** (`{"type": "prompt", "voicePrompt": "..."}`) — never audio files — and streams text tokens back from a fast text LLM (`gemini-2.5-flash` or `gpt-4.1-mini`).
-- **Realistic end-to-end latency:** Streaming Deepgram STT (~200ms) + Gemini Flash TTFT (~300–500ms) + streaming ElevenLabs TTS (~200–300ms) totals **~0.8s–1.3s** per turn — natural for phone calls (vs. ~0.4–0.6s for raw speech-to-speech like OpenAI Realtime), while giving us full LangGraph guardrails, easy tool gating, model portability, and lower cost.
+#### Q2c: Do we use a speech-to-speech "Live" model (`gemini-4-live`), or a standard streaming text LLM — and what about STT/TTS latency?
+- **Standard fast-streaming text LLM (`gemini-4-hydrogen`) over Conversation Relay:** Because Twilio Conversation Relay handles STT and TTS, our FastAPI server receives **plain text JSON** (`{"type": "prompt", "voicePrompt": "..."}`) — never audio files — and streams text tokens back from `gemini-4-hydrogen` (or `gemini-4-neon` / `gpt-4.1-mini`).
+- **Why not `gemini-4-live`?** `gemini-4-live` is great for native speech-to-speech (with 8kHz telephony VAD and 2,000+ voices), but it requires a custom Twilio **Media Streams** raw audio bridge (converting Twilio 8kHz μ-law ↔ PCM) and locks the voice channel to one model family. Conversation Relay + `gemini-4-hydrogen` avoids raw audio plumbing, keeps our LangGraph layer model-agnostic (1-env-var swap to OpenAI/Claude), and gives clean text-level LangSmith traces.
+- **Realistic end-to-end latency:** Streaming Deepgram STT (~200ms) + `gemini-4-hydrogen` TTFT (~300–500ms) + streaming ElevenLabs TTS (~200–300ms) totals **~0.8s–1.3s** per turn — natural for phone calls.
 
 #### Q2d: How do we control Sarah's voice warmth, detect when the caller stops speaking, and handle interruptions?
 - **Voice warmth & tone (two layers):**

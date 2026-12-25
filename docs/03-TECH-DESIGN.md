@@ -221,12 +221,12 @@ flowchart TD
 
 Configured purely through environment variables so models can be swapped or benchmarked in LangSmith with zero business-logic edits:
 
-| Env Var | Default (Gemini) | OpenAI Swap | Anthropic Swap |
+| Env Var | Default (Gemini 4) | OpenAI Swap | Anthropic Swap |
 | --- | --- | --- | --- |
 | `LLM_PROVIDER` | `gemini` | `openai` | `anthropic` |
-| `VOICE_MODEL` | `gemini-2.5-flash` *(or latest Gemini Flash)* | `gpt-4.1-mini` / `gpt-4.1` | `claude-sonnet-4-20250514` |
-| `VISION_MODEL` | `gemini-2.5-flash` | `gpt-4.1` | `claude-sonnet-4-20250514` |
-| `EMBEDDING_MODEL` | `text-embedding-004` / `gemini-embedding-001` | `text-embedding-3-small` | *(uses Gemini/OpenAI embeddings)* |
+| `VOICE_MODEL` | `gemini-4-hydrogen` *(or `gemini-4-neon`)* | `gpt-4.1-mini` / `gpt-4.1` | `claude-sonnet-4-20250514` |
+| `VISION_MODEL` | `gemini-4-hydrogen` | `gpt-4.1` | `claude-sonnet-4-20250514` |
+| `EMBEDDING_MODEL` | `gemini-embedding-001` *(or `gemini-embedding-2`)* | `text-embedding-3-small` | *(uses Gemini/OpenAI embeddings)* |
 
 - Uses LangChain's provider adapters (`langchain-google-genai`, `langchain-openai`, `langchain-anthropic`) exposing a unified `BaseChatModel` supporting `astream` + `.bind_tools(...)` + `.with_structured_output(...)` + multimodal image content blocks.
 - Pricing table (`app/services/pricing.json`) maps each model ID to per-1M input/cached/output token rates for Dashboard `DR-07` cost estimation.
