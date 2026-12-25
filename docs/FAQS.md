@@ -30,52 +30,52 @@ Here is the exact step-by-step lifecycle we verified live in **Step 4.1**:
 - **Twilio handles:** Phone number/PSTN routing, Speech-to-Text (STT), Text-to-Speech (TTS), turn-taking, barge-in interruption detection, DTMF keypad detection, Verify OTP delivery, and inbound MMS hosting.
 - **Our Python/FastAPI + LangGraph code handles:** WebSocket session orchestration, caller verification logic, PostgreSQL policy/vehicle/claim CRUD, deterministic compliance guardrails (`GR-01`–`GR-05`), mid-call MMS vision analysis, `pgvector` policy RAG, Mem0 memory, LangSmith tracing/evals, and the Live Adjuster Review Dashboard.
 
-#### Q2b: What is Twilio Conversation Relay, and how does it differ from Twilio Agent Connect (TAC) and Media Streams?
+#### Q3: What is Twilio Conversation Relay, and how does it differ from Twilio Agent Connect (TAC) and Media Streams?
 | Product | What Twilio Handles | What You Build | Best Fit |
 | --- | --- | --- | --- |
 | **Conversation Relay** *(this repo)* | **STT, TTS, turn-taking, barge-in, DTMF** — exchanges **plain text JSON** over WebSocket | Your own FastAPI WebSocket server + LangGraph + any text LLM (Gemini, OpenAI, Claude) | Full control over orchestration, deterministic guardrails, streaming & evals |
 | **Twilio Agent Connect (TAC)** | Higher-level SDK (`TACServer`) + hosted **Conversation Memory** + multi-channel glue (Voice, SMS, WhatsApp) | Minimal config/hooks (~100 lines) wired to providers like OpenAI `gpt-live-1`, AWS, GCP, or Azure | Fastest managed setup, less control over custom backend plumbing |
 | **Media Streams** | **Raw audio bytes** over WebSocket | Full audio bridge (e.g., to native speech-to-speech models like OpenAI Realtime) | Low-level speech-to-speech pipelines |
 
-#### Q2c: Do we use a speech-to-speech "Live" model (`gemini-4-live`), or a standard streaming text LLM — and what about STT/TTS latency?
+#### Q4: Do we use a speech-to-speech "Live" model (`gemini-4-live`), or a standard streaming text LLM — and what about STT/TTS latency?
 - **Standard fast-streaming text LLM (`gemini-4-hydrogen`) over Conversation Relay:** Because Twilio Conversation Relay handles STT and TTS, our FastAPI server receives **plain text JSON** (`{"type": "prompt", "voicePrompt": "..."}`) — never audio files — and streams text tokens back from `gemini-4-hydrogen` (or `gemini-4-neon` / `gpt-4.1-mini`).
 - **Why not `gemini-4-live`?** `gemini-4-live` is great for native speech-to-speech (with 8kHz telephony VAD and 2,000+ voices), but it requires a custom Twilio **Media Streams** raw audio bridge (converting Twilio 8kHz μ-law ↔ PCM) and locks the voice channel to one model family. Conversation Relay + `gemini-4-hydrogen` avoids raw audio plumbing, keeps our LangGraph layer model-agnostic (1-env-var swap to OpenAI/Claude), and gives clean text-level LangSmith traces.
 - **Realistic end-to-end latency:** Streaming Deepgram STT (~200ms) + `gemini-4-hydrogen` TTFT (~300–500ms) + streaming ElevenLabs TTS (~200–300ms) totals **~0.8s–1.3s** per turn — natural for phone calls.
 
-#### Q2d: How do we control Sarah's voice warmth, detect when the caller stops speaking, and handle interruptions?
+#### Q5: How do we control Sarah's voice warmth, detect when the caller stops speaking, and handle interruptions?
 - **Voice warmth & tone (two layers):**
   1. **Voice sound:** Configured directly in our FastAPI `/twiml` XML via `<ConversationRelay ttsProvider="ElevenLabs" voice="..." />` *(in code, not Twilio Studio)*.
   2. **Conversational style:** Controlled by our LLM prompt (short empathetic sentences, natural punctuation, no robotic tool narration).
 - **End-of-speech detection (turn-taking):** Handled automatically by **Twilio Conversation Relay** (Deepgram voice activity detection detects when the caller pauses and sends a finalized `prompt` JSON message to FastAPI).
 - **Mid-sentence interruptions (barge-in):** With `interruptible="true"`, if the caller speaks while Sarah is talking, Twilio **immediately cuts off TTS audio** and sends `{"type": "interrupt", "utteranceUntilInterrupt": "..."}` over the WebSocket. FastAPI immediately cancels the running LLM stream task and truncates assistant history to `utteranceUntilInterrupt` so Sarah knows exactly where she was cut off.
 
-#### Q3: How does texting a photo via MMS mid-call connect to the live voice call?
+#### Q6: How does texting a photo via MMS mid-call connect to the live voice call?
 Our FastAPI process hosts both `WSS /ws` (voice) and `POST /mms` (Twilio Messaging webhook) and maintains an `ActiveCallRegistry` keyed by normalized caller phone number (`E.164`). When the caller texts a photo to the same hotline number (`+1 507 690 6958`), `/mms` matches `From` to the active call, immediately pushes a spoken filler (*"Got your photo — give me just a second to take a look"*) to prevent dead air, downloads the photo using Twilio credentials, runs observable-only vision analysis (`GR-03`), attaches it to the claim, updates the Live Dashboard, and lets Sarah describe what she sees aloud.
 
-#### Q4: Should we initiate US A2P 10DLC registration for outbound SMS?
+#### Q7: Should we initiate US A2P 10DLC registration for outbound SMS?
 **No — skipped for V1** (see `DEC-07`). Twilio blocks A2P registration on Trial accounts, carrier/vetting fees cost ~$21.50 (almost the entire $25 hackathon credit), and approval takes days. A2P is **not** required for inbound Voice, inbound MMS photos, or Twilio Verify OTPs. Post-call outbound SMS receipts run **best-effort** (working on verified test phones for the demo video) and fall back gracefully to the Live Adjuster Dashboard receipt if blocked by carrier filters (Error `30034`).
 
-#### Q5: What happens if a caller merges a 3rd person onto the phone call (multi-party)?
+#### Q8: What happens if a caller merges a 3rd person onto the phone call (multi-party)?
 On a standard single-leg phone call, merging a 3rd person on a mobile phone sends Twilio **one mixed audio stream**, so the AI cannot reliably separate who is speaking or verify the new participant's identity. Proper multi-party support requires **Twilio Voice Conference** with separate participant legs and per-caller verification — explicitly deferred post-V1 (`DEC-12`).
 
 ---
 
 ### 2. Architecture, AI & Data Layer
 
-#### Q6: Do we need RAG and MCP to check whether a policy and vehicle are covered?
+#### Q9: Do we need RAG and MCP to check whether a policy and vehicle are covered?
 - **For structured policy checks — NO RAG, use PostgreSQL SQL:** Policy status, start/end dates (`effective_date`, `expiration_date`), coverage types, exact dollar limits, deductibles, driver roles, and active covered vehicles live in relational Postgres tables (`policies`, `policy_coverages`, `policy_participants`, `vehicles`). SQL checks are instant, deterministic, and zero-hallucination (`FR-15`, `FR-16`).
 - **For unstructured policy wording — YES RAG (`pgvector`):** Reserved strictly for natural-language policy clause Q&A (e.g., rental reimbursement rules, exclusions) with strict grounding (`GR-05`).
 - **MCP:** **Not required in V1** (`DEC-04`). Direct Python tools behind our stage-gated registry are faster, simpler, and enforce hard security/stage gates cleanly.
 
-#### Q7: Why Google Gemini 4 (`gemini-4-hydrogen` & `gemini-embedding-001`) as default instead of only OpenAI or Claude?
+#### Q10: Why Google Gemini 4 (`gemini-4-hydrogen` & `gemini-embedding-001`) as default instead of only OpenAI or Claude?
 `gemini-4-hydrogen` offers fast streaming time-to-first-token (critical for natural phone feel), built-in native vision for MMS photos, low cost for running 19-case evaluation suites, and official Twilio Conversation Relay starter support. `gemini-embedding-001` converts policy document chunks into vectors for `pgvector` RAG search. Better yet, our `llm_factory.py` is **model-agnostic** (`DEC-02`) — switching to OpenAI (`gpt-4.1`) or Claude (`claude-sonnet`) is a single environment variable change, letting us benchmark providers directly in LangSmith.
 
-#### Q7b: What is Mem0, and how do we use it alongside PostgreSQL?
+#### Q11: What is Mem0, and how do we use it alongside PostgreSQL?
 **Mem0** (`mem0.ai`) is a dedicated **AI memory layer** that automatically extracts, stores, and retrieves long-term personal facts across separate conversations (like a caller's preferred name, recent incident context, or preference for PIN verification).
 - **How it works in ClaimConnect:** At call start (`setup`), we run a fast non-blocking Mem0 lookup (1.5s timeout) keyed by the caller's phone hash so Sarah can greet returning callers naturally (*"Welcome back, Jordan"*). After the call ends, a background task saves key takeaways to Mem0 so live turns never slow down.
 - **Boundary vs. Postgres:** Mem0 is for **conversational memory & personalization only** — **PostgreSQL** remains the sole authoritative source of truth for claim status (`CLM-XXXX`), policy dates/limits, and verification state (`DEC-05`).
 
-#### Q8: How do we guarantee Sarah won't sound scripted, force `YYYY-MM-DD`, loop on silence, or hang idle?
+#### Q12: How do we guarantee Sarah won't sound scripted, force `YYYY-MM-DD`, loop on silence, or hang idle?
 All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered in `03-TECH-DESIGN.md`:
 1. **Non-scripted speech:** Prompt bans tool narration (*"let me note that"*) and treats tool directives as internal guidance, not scripts.
 2. **Natural dates:** Accepts *"April 12th, 1985"*, *"yesterday"*, etc., normalized silently without ever asking for `YYYY-MM-DD`.
@@ -86,7 +86,7 @@ All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered
 
 ### 3. Infrastructure & Deployment
 
-#### Q9: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
+#### Q13: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
 - **Railway vs. Streamlit Community Cloud:** Streamlit Community Cloud only hosts lightweight Python UI apps (no custom FastAPI WebSockets, no Postgres DB, sleeps when idle). **Railway** (`railway.com`) is a full backend + database cloud that auto-deploys FastAPI from GitHub with always-on HTTPS/WSS, one-click managed **PostgreSQL (`pgvector`)**, and persistent disk volumes (~$5/month Hobby tier).
 - **Why Railway over GCP / Cloud Run (`DEC-10`)?**
   - **You CAN run ClaimConnect on Google Cloud Run** (Cloud Run supports WebSockets up to 60 minutes per call, and our FastAPI container is 100% portable).
@@ -98,10 +98,10 @@ All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered
 
 ### 4. Hackathon & Judge Testing
 
-#### Q10: How can a Devpost judge call the hotline cold without pre-registering?
+#### Q14: How can a Devpost judge call the hotline cold without pre-registering?
 When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
-#### Q11: What Twilio Voice AI Hackathon rules must we remember?
+#### Q15: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.
