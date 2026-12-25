@@ -10,12 +10,21 @@ A living Q&A reference capturing key technical, architectural, Twilio, and hacka
 
 ### 1. Telephony & Twilio Mechanics
 
-#### Q1: How does a real phone call actually run Python code via Twilio?
-Through a **2-step handshake** configured on your Twilio phone number:
-1. **HTTP Webhook (`POST /twiml`):** Caller dials `+1 507 690 6958` → Twilio sends an HTTP POST to our FastAPI server → FastAPI returns a tiny XML response (TwiML) telling Twilio to connect via `<ConversationRelay url="wss://.../ws" />`.
-2. **Persistent WebSocket (`WSS /ws`):** Twilio opens a live WebSocket held open for the entire call and streams clean JSON events (`setup`, `prompt`, `dtmf`, `interrupt`) to FastAPI while FastAPI streams text tokens back (`text`, `end`).
-- **Locally:** We expose `localhost:8000` with `ngrok http 8000` so Twilio can reach our laptop.
-- **In production:** Railway gives us a permanent public `https://` / `wss://` URL.
+#### Q1: How does a real phone call actually run Python code end-to-end via Twilio?
+Here is the exact step-by-step lifecycle we verified live in **Step 4.1**:
+
+1. **You dial `+1 507 690 6958`:** Your phone connects over the cellular network to Twilio. *(On a Trial account, Twilio plays the trial prompt and waits for you to press any key.)*
+2. **Twilio hits our HTTP webhook (`POST /twiml`):** Twilio sends an HTTP POST to our public endpoint (locally via Cloudflare Tunnel `https://<tunnel>.trycloudflare.com/twiml`; in production via Railway `https://<app>.up.railway.app/twiml`).
+3. **FastAPI returns TwiML XML (`<ConversationRelay ... />`):** Our code in `app/main.py` responds with XML telling Twilio:
+   - What greeting to speak immediately (`welcomeGreeting="Hi, this is Sarah with ClaimConnect AI..."`) — **that's why you hear the first greeting right away!**
+   - Which persistent WebSocket URL to open (`wss://<domain>/ws`).
+4. **Twilio opens the WebSocket (`WSS /ws`) & sends `setup`:** Twilio connects to `app/main.py`'s `@app.websocket("/ws")` handler and sends `{"type": "setup", "callSid": "CA..."}` so our server knows the call is live.
+5. **You speak → Twilio STT → JSON `prompt`:** As you talk, Twilio transcribes your speech into text in real time, detects when you finish your sentence, and sends `{"type": "prompt", "voicePrompt": "..."}` down the WebSocket to FastAPI.
+6. **FastAPI processes & streams JSON `text` back:** Our Python server handles that text (echoing in Step 4.1; running LangGraph + Gemini + Postgres in full build) and sends `{"type": "text", "token": "...", "last": true}` back up the same WebSocket.
+7. **Twilio TTS speaks into your ear:** Twilio converts our text tokens into spoken audio and plays Sarah's reply on your phone — repeating Steps 5–7 for every turn (and cutting off audio with an `interrupt` event if you talk over her).
+8. **Clean Hang-Up (`{"type": "end"}`):** When you say *"goodbye"* (or finish wrap-up), FastAPI sends a final closing `text` message followed by `{"type": "end"}`, and Twilio cleanly disconnects the call.
+
+> **Local Dev vs. Production:** In local dev, **Cloudflare Tunnel** (or `ngrok`) temporarily exposes our Mac's local port (`127.0.0.1:8765`) via an outbound encrypted tunnel so Twilio can reach it. In production, **Railway** replaces the tunnel with a permanent public `https://` / `wss://` URL.
 
 #### Q2: What does Twilio handle vs. what lives in our Python code?
 - **Twilio handles:** Phone number/PSTN routing, Speech-to-Text (STT), Text-to-Speech (TTS), turn-taking, barge-in interruption detection, DTMF keypad detection, Verify OTP delivery, and inbound MMS hosting.

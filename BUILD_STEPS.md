@@ -87,7 +87,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 - [x] **4.1 — Walking Skeleton ("Hello World" Live Call Echo):**
   - Added `.gitignore`, MIT `LICENSE`, minimal `requirements.txt`, `.env.example`, `app/main.py` (`/health`, `/twiml`, `/ws` Conversation Relay echo + DTMF + `"goodbye"` auto-disconnect), and `tests/test_step4_1.py` (3/3 passing).
   - Running locally on port `8765` behind a Cloudflare quick tunnel to verify real PSTN phone call connectivity before adding Gemini, LangGraph, or Postgres.
-- [ ] **4.2 — Live Phone Call Test:** Dial `+1 507 690 6958`, press any key after trial prompt, verify greeting, echo, DTMF, and clean `"goodbye"` disconnect.
+- [x] **4.2 — Live Phone Call Test (Verified Dec 24, 2026):** Dialed `+1 507 690 6958`, passed trial prompt, heard Sarah's `welcomeGreeting`, spoke live, verified Conversation Relay WebSocket STT → FastAPI → TTS round-trip echo! Documented exact 8-step live call lifecycle in [docs/FAQS.md](./docs/FAQS.md).
 
 ---
 
