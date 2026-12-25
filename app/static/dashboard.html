@@ -579,6 +579,18 @@
       loadTelemetry();
     }
 
+    let refreshTimer = null;
+    let refreshInFlight = false;
+    function scheduleRefresh() {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(async () => {
+        refreshTimer = null;
+        if (refreshInFlight) { scheduleRefresh(); return; }
+        refreshInFlight = true;
+        try { await refreshAll(); } finally { refreshInFlight = false; }
+      }, 400);
+    }
+
     function connectSSE() {
       const es = new EventSource('/api/events/stream');
       const dot = document.getElementById('sse-dot');
@@ -588,7 +600,7 @@
         txt.textContent = 'Live SSE Connected';
       });
       ['call_started', 'stage_changed', 'transcript', 'photo_attached', 'claim_created', 'claim_updated', 'telemetry_updated', 'call_ended']
-        .forEach(ev => es.addEventListener(ev, () => refreshAll()));
+        .forEach(ev => es.addEventListener(ev, () => scheduleRefresh()));
       es.onerror = () => {
         dot.classList.add('offline');
         txt.textContent = 'Reconnecting Live SSE…';
