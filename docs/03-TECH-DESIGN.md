@@ -4,11 +4,11 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `03-TECH-DESIGN` |
-| **Version** | `1.2 (Milestone 2 LangGraph & Guardrails Implemented)` |
-| **Date** | `2026-12-24` |
+| **Version** | `1.3 (Milestone 3 Mid-Call MMS, Live Dashboard & Mem0 Implemented)` |
+| **Date** | `2026-12-25` |
 | **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4) & [02-SPECS.md](./02-SPECS.md) (v1.3) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Active Reference *(Milestone 2 live on `app/agent/graph.py` + `app/db/`; Milestone 3 next)* |
+| **Status** | Active Reference *(Milestones 1–3 live & verified; Milestone 4 LangSmith Evals & Railway Deploy next)* |
 
 ---
 
@@ -232,19 +232,86 @@ sequenceDiagram
     - If caller stays silent for `10s` after wrap-up playback → warm goodbye → send `{"type": "end"}`.
 - Any incoming `prompt`, `dtmf`, or inbound `MMS` immediately resets the silence counter to `0`.
 
-### 3.4 Mid-Call MMS Photo Bridge (`POST /mms`)
-1. Validate `X-Twilio-Signature`. Parse `From` (E.164), `MessageSid`, `NumMedia`, `MediaUrl0..N`, `MediaContentType0..N`.
-2. Reject non-image MIME types gracefully (allow `image/jpeg`, `image/png`, `image/webp`; max 10 MB per image, max 5 images/claim).
-3. Look up `session = ActiveCallRegistry.get_by_phone(from_phone)`.
-4. **If call is active (and `is_verified == True`):**
-   - **Within ≤ 1.0s:** Send anti-dead-air filler over `session.ws`: `{"type": "text", "token": "Got your photo — give me just a second to take a look.", "last": true}` (resets silence timer).
-   - Download media bytes via `httpx.AsyncClient` using Twilio Basic Auth (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`).
-   - Persist image to `PHOTO_STORAGE_DIR/{claim_or_draft_id}/{photo_id}.{ext}`.
-   - Invoke `vision_service.analyze_damage(image_bytes, mime_type)` returning strict `GR-03` JSON (`is_vehicle_photo`, `damaged_areas`, `observable_damage`, `severity_band`, `image_quality_note`).
-   - Persist `PhotoEvidence` row in Postgres & emit `photo_attached` SSE event (Dashboard shows thumbnail + damage tags immediately!).
-   - Inject structured tool/system event into the active call's LangGraph state and stream Sarah's spoken observable-damage confirmation (+ *"I can't determine repair cost or fault from a photo"*) over `session.ws`.
-5. **If no active call:** Check Postgres for caller's latest open claim/draft; if found, attach photo + run vision + update Dashboard.
-6. Return empty `200 OK` TwiML `<Response/>` to Twilio Messaging webhook (avoids unsolicited outbound SMS reply on A2P-unregistered numbers!).
+### 3.4 End-to-End Voice + Mid-Call MMS Photo Bridge (`app/telephony/call_registry.py` & `app/telephony/mms_routes.py`)
+
+When a caller texts a damage photo **while staying on the phone**, Twilio delivers it over a **completely separate HTTP webhook (`POST /mms`)** rather than the open Conversation Relay WebSocket (`/ws`). ClaimConnect bridges both channels in real time **without wiping or resetting Sarah's conversation context**.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Phone as Caller Phone
+    participant Twilio as Twilio Voice & MMS
+    participant WS as FastAPI /ws (main.py)
+    participant Reg as ActiveCallRegistry
+    participant MMS as FastAPI /mms (mms_routes.py)
+    participant Vision as Vision Analyzer (Gemini 4 Hydrogen)
+    participant DB as DB, Disk & SSE EventBus
+
+    Note over Phone,WS: 1. Active Voice Call & Shared State Binding
+    Phone->>Twilio: Ongoing voice call (+1 507 690 6958)
+    Twilio<<->>WS: Open WebSocket /ws (call_state dict in memory)
+    WS->>Reg: register(LiveCallSession with state=call_state & send_text callback)
+
+    Note over Phone,DB: 2. Inbound MMS Arrives on Separate HTTP Channel
+    Phone->>Twilio: Texts damage photo via MMS
+    Twilio->>MMS: POST /mms (From, MessageSid, NumMedia, MediaUrl0)
+    MMS->>Twilio: GET MediaUrl0 (Twilio Basic Auth, follow 307 S3 redirect)
+    MMS->>Reg: get_by_phone(normalize_phone(From))
+    Reg-->>MMS: Returns LiveCallSession (pointing to SAME call_state)
+
+    Note over MMS,WS: 3. Instant Anti-Dead-Air Filler (< 1s)
+    MMS->>WS: session.cancel_silence() + session.send_text("Got your photo...")
+    WS-->>Twilio: WebSocket text event (last=true)
+    Twilio-->>Phone: Sarah speaks filler immediately while Vision runs
+
+    Note over MMS,DB: 4. Persist Photo, Run GR-03 Vision & Invalidate GR-04 Digests
+    MMS->>DB: Save image bytes to PHOTO_STORAGE_DIR/{claim_id}/{photo_id}.ext
+    MMS->>Vision: analyze_damage(image_bytes, mime_type) [observable-only]
+    Vision-->>MMS: ObservableDamageAssessment JSON (no cost, no fault)
+    MMS->>DB: Insert PhotoEvidence, update Claim, invalidate_call_digests(), log GR-03 audit
+
+    Note over MMS,WS: 5. In-Place Context Injection (NO Conversation Reset)
+    MMS->>WS: Mutate shared session.state in-place & append photo + reply to history
+    MMS->>WS: session.send_text(spoken_reply) + session.arm_silence()
+    WS-->>Twilio: WebSocket text event (last=true)
+    Twilio-->>Phone: Sarah reads observable damage + GR-03 disclaimer
+    MMS->>DB: Publish SSE photo_attached & stage_changed -> Dashboard refreshes live
+    MMS-->>Twilio: 200 OK <Response/> (empty TwiML; avoids unsolicited SMS)
+
+    Note over Phone,WS: 6. Seamless Continuation on Next Spoken Turn
+    Phone->>Twilio: Caller speaks ("Yes, that's all")
+    Twilio->>WS: WebSocket prompt event ("Yes, that's all")
+    WS->>WS: LangGraph runs on SAME call_state (already sees photo in history)
+    WS-->>Twilio: Streams next stage reply (Summary Read-Back)
+```
+
+#### Technical Mechanics & Exact Code Locations
+1. **Shared live session binding (`app/main.py` & `app/telephony/call_registry.py`):**
+   - On WebSocket `setup`, `app/main.py` creates `LiveCallSession(call_sid, caller_phone, state=call_state, send_text=send_whole_text, cancel_silence=..., arm_silence=...)` and registers it in `ActiveCallRegistry` (indexed by both `_by_sid` and normalized E.164 `_by_phone`).
+   - Because Python dicts are passed by reference — and `main.py` refreshes `live_session.state = call_state` after every LangGraph turn — `/ws` and `/mms` always operate on the **exact same live state dictionary**.
+2. **Webhook intake, media download & validation (`app/telephony/mms_routes.py` — `POST /mms` & `process_inbound_photo`):**
+   - Validates optional `X-Twilio-Signature`, parses `From`, `MessageSid`, `NumMedia`, `MediaUrl0..N`, and `MediaContentType0..N`.
+   - Enforces allowed image MIME types (`image/jpeg`, `image/png`, `image/webp`), `10 MB` max size, and `5 photos/claim` cap (`MAX_PHOTOS_PER_CLAIM`).
+   - Downloads media bytes using `httpx.AsyncClient(follow_redirects=True)` with Twilio Basic Auth (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`) to follow Twilio's 307 redirect to S3.
+3. **`GR-02` auth check & `< 1s` anti-dead-air filler:**
+   - Looks up `session = call_registry.get_by_phone(normalized_phone)`.
+   - **If caller is on an active call but `is_verified == False` (`GR-02`):** refuses to attach/save the photo and speaks a polite notice asking to finish identity verification first.
+   - **If verified:** immediately calls `session.cancel_silence()` and `await session.send_text("Got your photo — give me just a second to take a look.")`, pushing TTS down the open `/ws` socket before Vision starts.
+4. **Disk persistence, `GR-03` Vision & `GR-04` digest invalidation:**
+   - Saves raw image bytes to `PHOTO_STORAGE_DIR/{claim_id}/{photo_id}.{ext}` (auto-creating a draft claim if needed so the photo is immediately linked).
+   - Runs `vision.analyze_damage(image_bytes, clean_mime)` using `gemini-4-hydrogen` (`thinking_budget=0`, strict Pydantic `ObservableDamageAssessment` with zero cost/fault fields — falling back gracefully to safe metadata if Vision fails).
+   - Inserts `PhotoEvidence`, updates `Claim.photo_evidence_status = "attached"`, calls `invalidate_call_digests(sess, call_sid)` (`GR-04` — prevents reusing any prior verbal confirmation digest after new evidence arrives), and records a `GR-03` audit row.
+5. **In-place context injection (how Sarah continues seamlessly without resetting):**
+   - **Does NOT clear or restart the conversation.** Instead, mutates the shared `session.state` dict in-place:
+     - Sets `photo_evidence_status = "attached"` and `photo_decision_made = True`.
+     - Resets `confirmation_digest = None` and `summary_read_back = False` so Sarah will read back an updated summary including the photo.
+     - Appends two turns to `session.state["history"]`: a synthetic user entry `[Caller texted a damage photo via MMS. Observable facts: <JSON>]` and Sarah's spoken assistant response (`format_spoken_vision_summary` — including the *"I can't determine repair cost or fault from a photo"* disclaimer on the first photo).
+   - Calls `await session.send_text(spoken_reply)` to speak the damage observations live on the call and `session.arm_silence(False, spoken_reply)` to restart `SilenceGuard` after estimated TTS playback.
+   - Broadcasts `photo_attached` and `stage_changed` events on `DashboardEventBus` so the Live Adjuster Dashboard renders the photo thumbnail, damage tags, and transcript immediately (`< 500ms`).
+6. **Out-of-call MMS & empty TwiML response:**
+   - If no live call matches `From`, attaches the photo to the caller's latest non-closed claim/draft in the DB, runs Vision, and pushes the Dashboard SSE update.
+   - Always returns `200 OK` with empty TwiML `<Response/>` to avoid triggering unsolicited outbound SMS replies on A2P-unregistered Twilio numbers.
+7. **Next caller turn:** When the caller speaks next (e.g., *"Yes, that's all"*), `/ws` runs `orchestrator.run_turn(call_state, user_text)`. Because `call_state` already holds `photo_decision_made = True` and the Vision facts in `history`, LangGraph automatically transitions out of `EVIDENCE_COLLECTION` into `DUPLICATE_CHECK` / `CONFIRMATION_READBACK` with full awareness of the photo.
 
 ---
 
