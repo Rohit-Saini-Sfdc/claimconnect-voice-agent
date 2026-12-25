@@ -119,14 +119,50 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 - **Pythonic queries:** Calls like `session.add(claim)` and `select(Policy).where(...)` are compiled into safe, parameterized SQL automatically.
 - **Why we chose SQLAlchemy 2.0:** (1) **Zero-rewrite portability** between local **SQLite** and production **Railway PostgreSQL** via `DATABASE_URL`, (2) **non-blocking async I/O** (`AsyncSession`) during live voice WebSockets, and (3) built-in schema creation and SQL-injection protection.
 
+#### Q17: What exact starter data does `app/db/seed.py` seed (and auto-provision)?
+`app/db/seed.py` populates four sets of data automatically (idempotently on startup, plus on-demand when a new caller verifies):
+
+**1. Standard Policy Coverages (`policy_coverages` — attached to every seeded & auto-provisioned policy)**
+| Coverage Type | Included | Limit (USD) | Per-Day / Max Days | Deductible (USD) |
+| --- | --- | --- | --- | --- |
+| `collision` | Yes | $50,000 | — | $500 |
+| `comprehensive` | Yes | $50,000 | — | $250 |
+| `liability_bi` (Bodily Injury) | Yes | $100,000 | — | $0 |
+| `liability_pd` (Property Damage) | Yes | $50,000 | — | $0 |
+| `rental` (Rental Reimbursement) | Yes | — | $40/day (max 30 days) | $0 |
+| `roadside_towing` | Yes | $150 | — | $0 |
+| `uninsured_motorist` | Yes | $100,000 | — | $250 |
+
+**2. Startup QA Test Personas (`seed_baseline_data` — inserted once at server startup)**
+| Policy # | Phone (E.164) | Holder Name | Role (`can_manage_claims`) | Policy Status & Dates | Vehicle (VIN Last 4) | Purpose |
+| --- | --- | --- | --- | --- | --- | --- |
+| `POL-90001` | `+15550009001` | Jordan Lapsed | `named_insured` (`True`) | `lapsed` (effective `today - 395d`, expired `today - 30d`) | `2020 Toyota Camry` (`9001`, coverage ended `today - 30d`) | Tests `FR-16` (`policy_in_force = False` → submits as `coverage_review`) |
+| `POL-90002` | `+15550009002` | Alex Listed | `listed_driver` (`False`) | `active` (`today - 120d` to `today + 245d`) | `2022 Ford Escape` (`9002`, active) | Tests `FR-17` (blocks claim access & logs `not_authorized` callback) |
+
+**3. Cold-Call Judge Auto-Provisioned Policy (`provision_demo_policy_for_caller` — runs automatically when any unknown caller passes OTP/PIN)**
+- **Policy:** `POL-<5-digit phone hash>`, `status = "active"`, `effective_date = today - 120 days`, `expiration_date = today + 245 days`, `is_demo_provisioned = True`.
+- **Participant:** `caller_phone` (normalized E.164), `holder_name = "Valued Policyholder"` (updated automatically once caller states their name), `role = "named_insured"`, `can_manage_claims = True`.
+- **Active Vehicles (2 listed vehicles to exercise `FR-15` vehicle selection):**
+  1. `2023 Honda Accord` (VIN last 4: `4821`, active since policy effective date)
+  2. `2021 Subaru Outback` (VIN last 4: `7394`, active since policy effective date)
+- **Coverages:** All 7 rows from the Standard Policy Coverages table above.
+
+**4. Shared Policy Wording RAG Chunks (`policy_doc_chunks`, `policy_id = NULL` — inserted once at startup for `GR-05`)**
+1. **Collision Coverage & Deductible** — Covers physical damage from colliding with another vehicle or stationary object (rear-end, parking lot); standard $500 deductible; fault & repair cost determined exclusively by a licensed adjuster.
+2. **Comprehensive Coverage & Glass** — Covers hail, severe weather, theft, vandalism, falling objects, fire, animal strike, and windshield/glass breakage; standard $250 deductible.
+3. **Rental Car Reimbursement** — Temporary rental vehicle during covered repairs up to $40/day for max 30 days.
+4. **Roadside Assistance & Towing** — Towing from accident/disablement scene to nearest qualified repair facility up to $150/incident.
+5. **Uninsured Motorist & Hit-and-Run** — Applies when at-fault driver has no active insurance or leaves the scene; notes prompt reporting and police report assist adjuster review.
+6. **General Policy Exclusions** — Excludes intentional damage, normal wear/tear or mechanical breakdown, unauthorized commercial delivery/rideshare without endorsement, and damage outside policy effective dates.
+
 ---
 
 ### 4. Hackathon & Judge Testing
 
-#### Q17: How can a Devpost judge call the hotline cold without pre-registering?
+#### Q18: How can a Devpost judge call the hotline cold without pre-registering?
 When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
-#### Q18: What Twilio Voice AI Hackathon rules must we remember?
+#### Q19: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.
