@@ -23,6 +23,7 @@ class Settings:
     silence_checkin_2_sec: float
     silence_final_sec: float
     wrapup_silence_sec: float
+    llm_first_token_timeout_sec: float
 
 
 def load_settings() -> Settings:
@@ -41,4 +42,5 @@ def load_settings() -> Settings:
         silence_checkin_2_sec=float(os.getenv("SILENCE_CHECKIN_2_SEC", "12")),
         silence_final_sec=float(os.getenv("SILENCE_FINAL_SEC", "8")),
         wrapup_silence_sec=float(os.getenv("WRAPUP_SILENCE_SEC", "8")),
+        llm_first_token_timeout_sec=float(os.getenv("LLM_FIRST_TOKEN_TIMEOUT_SEC", "3.5")),
     )

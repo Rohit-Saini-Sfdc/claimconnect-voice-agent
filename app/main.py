@@ -4,6 +4,7 @@ import asyncio
 from html import escape
 import json
 import logging
+import re
 import time
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -50,6 +51,24 @@ def _public_ws_url(request: Request, settings: Settings) -> str:
             or "localhost:8765"
         )
     return f"wss://{domain}/ws"
+
+
+CHECKIN_PHRASES = frozenset(
+    {
+        "hello",
+        "hi",
+        "hey",
+        "are you there",
+        "are you still there",
+        "anyone there",
+        "can you hear me",
+    }
+)
+
+
+def _is_checkin_utterance(text: str) -> bool:
+    normalized = re.sub(r"[^\w\s]", "", text.lower()).strip()
+    return normalized in CHECKIN_PHRASES
 
 
 def _strip_end_marker(text: str) -> tuple[str, bool]:
@@ -135,22 +154,37 @@ async def conversation_relay_ws(ws: WebSocket):
             active_task.cancel()
         active_task = None
 
-    async def run_streaming_turn(user_text: str) -> None:
-        history.append({"role": "user", "content": user_text})
-        t0 = time.perf_counter()
-        first_token_ms: float | None = None
+    async def _stream_once(
+        messages_snapshot: list[dict[str, str]],
+        t0: float,
+    ) -> tuple[str, bool, float | None]:
         marker_len = len(END_CALL_MARKER)
         buffer = ""
         spoken_parts: list[str] = []
-        should_end = False
+        first_token_ms: float | None = None
+        stream_iter = llm.stream_reply(messages_snapshot, SARAH_SYSTEM_PROMPT).__aiter__()
 
         try:
-            async for chunk in llm.stream_reply(list(history), SARAH_SYSTEM_PROMPT):
-                if first_token_ms is None:
-                    first_token_ms = (time.perf_counter() - t0) * 1000
-                buffer += chunk
+            first_chunk = await asyncio.wait_for(
+                stream_iter.__anext__(),
+                timeout=settings.llm_first_token_timeout_sec,
+            )
+        except StopAsyncIteration:
+            await send_json_safe({"type": "text", "token": "", "last": True})
+            return "", False, None
 
-                # Hold back up to marker_len chars so [[END_CALL]] is never sent to TTS.
+        first_token_ms = (time.perf_counter() - t0) * 1000
+        buffer += first_chunk
+        if len(buffer) > marker_len:
+            emit = buffer[:-marker_len]
+            buffer = buffer[-marker_len:]
+            if emit:
+                spoken_parts.append(emit)
+                await send_json_safe({"type": "text", "token": emit, "last": False})
+
+        try:
+            async for chunk in stream_iter:
+                buffer += chunk
                 if len(buffer) > marker_len:
                     emit = buffer[:-marker_len]
                     buffer = buffer[-marker_len:]
@@ -159,15 +193,51 @@ async def conversation_relay_ws(ws: WebSocket):
                         await send_json_safe(
                             {"type": "text", "token": emit, "last": False}
                         )
+        except asyncio.CancelledError:
+            partial = "".join(spoken_parts).strip()
+            if partial:
+                history.append({"role": "assistant", "content": partial})
+            raise
 
-            tail, should_end = _strip_end_marker(buffer)
-            if tail:
-                spoken_parts.append(tail)
-            await send_json_safe({"type": "text", "token": tail, "last": True})
+        tail, should_end = _strip_end_marker(buffer)
+        if tail:
+            spoken_parts.append(tail)
+        await send_json_safe({"type": "text", "token": tail, "last": True})
+        return "".join(spoken_parts).strip(), should_end, first_token_ms
 
-            full_reply = "".join(spoken_parts).strip()
+    async def run_streaming_turn(user_text: str) -> None:
+        history.append({"role": "user", "content": user_text})
+        messages_snapshot = list(history)
+        t0 = time.perf_counter()
+
+        try:
+            try:
+                full_reply, should_end, first_token_ms = await _stream_once(
+                    messages_snapshot, t0
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "LLM TTFT timeout (>%.1fs) | callSid=%s | retrying once",
+                    settings.llm_first_token_timeout_sec,
+                    call_sid,
+                )
+                await send_whole_text("One moment, I'm still right here with you.")
+                retry_t0 = time.perf_counter()
+                full_reply, should_end, first_token_ms = await _stream_once(
+                    messages_snapshot, retry_t0
+                )
+
             if full_reply:
                 history.append({"role": "assistant", "content": full_reply})
+
+            # Never disconnect in the same turn Sarah asks the caller a question.
+            ended_with_question = full_reply.rstrip().endswith("?")
+            if should_end and ended_with_question:
+                logger.info(
+                    "Blocked premature [[END_CALL]] on question turn | callSid=%s",
+                    call_sid,
+                )
+                should_end = False
 
             total_ms = (time.perf_counter() - t0) * 1000
             logger.info(
@@ -184,14 +254,18 @@ async def conversation_relay_ws(ws: WebSocket):
                 silence_guard.cancel()
                 await send_end()
             else:
-                silence_guard.arm(wrapup=False)
+                wrapup = "anything else" in full_reply.lower()
+                silence_guard.arm(wrapup=wrapup)
 
         except asyncio.CancelledError:
-            partial = "".join(spoken_parts).strip()
-            if partial:
-                history.append({"role": "assistant", "content": partial})
             logger.info("Streaming turn cancelled (barge-in) | callSid=%s", call_sid)
             raise
+        except asyncio.TimeoutError:
+            logger.error("LLM retry timed out | callSid=%s", call_sid)
+            await send_whole_text(
+                "Sorry about the delay — could you say that one more time for me?"
+            )
+            silence_guard.arm(wrapup=False)
         except Exception as exc:
             logger.exception("LLM turn failed | callSid=%s | err=%s", call_sid, exc)
             await send_whole_text(
@@ -220,6 +294,13 @@ async def conversation_relay_ws(ws: WebSocket):
             elif event_type == "prompt":
                 voice_prompt = (event.get("voicePrompt") or "").strip()
                 if not voice_prompt:
+                    continue
+                if active_task and not active_task.done() and _is_checkin_utterance(voice_prompt):
+                    logger.info(
+                        "Ignored check-in while turn generating | callSid=%s | text=%r",
+                        call_sid,
+                        voice_prompt,
+                    )
                     continue
                 logger.info("Caller spoke | callSid=%s | text=%r", call_sid, voice_prompt)
                 silence_guard.cancel()

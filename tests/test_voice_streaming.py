@@ -53,6 +53,7 @@ def _test_settings(**overrides) -> Settings:
         silence_checkin_2_sec=60.0,
         silence_final_sec=60.0,
         wrapup_silence_sec=60.0,
+        llm_first_token_timeout_sec=3.5,
     )
     defaults.update(overrides)
     return Settings(**defaults)
@@ -215,3 +216,92 @@ def test_llm_factory_rejects_unknown_provider_and_missing_keys():
 
     with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
         build_voice_llm(_test_settings(llm_provider="gemini", gemini_api_key=""))
+
+
+def test_end_call_blocked_when_reply_ends_with_question():
+    fake = FakeStreamingLLM(
+        [
+            ["That is a relief to hear. Is there anything else I can help with today? ", END_CALL_MARKER],
+            ["Thanks for calling ClaimConnect. Goodbye! ", END_CALL_MARKER],
+        ]
+    )
+    app.state.llm_override = fake
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "setup", "callSid": "CA-Q-1"})
+        ws.send_json({"type": "prompt", "voicePrompt": "Just kidding."})
+        msgs = []
+        while True:
+            msg = ws.receive_json()
+            msgs.append(msg)
+            if msg["type"] == "text" and msg["last"] is True:
+                break
+        assert not any(m["type"] == "end" for m in msgs)
+
+        # Follow-up "No" actually ends the call cleanly.
+        ws.send_json({"type": "prompt", "voicePrompt": "No, thanks."})
+        final = []
+        while True:
+            msg = ws.receive_json()
+            final.append(msg)
+            if msg["type"] == "end":
+                break
+        assert final[-1] == {"type": "end"}
+
+
+def test_ttft_timeout_speaks_filler_and_retries_once():
+    class StallOnceLLM:
+        provider = "fake"
+        model = "fake-stall"
+        calls = 0
+
+        async def stream_reply(self, messages, system_prompt):
+            self.calls += 1
+            if self.calls == 1:
+                await asyncio.sleep(0.2)
+                yield "too late"
+            else:
+                yield "First, is anyone hurt?"
+
+    llm = StallOnceLLM()
+    app.state.settings_override = _test_settings(llm_first_token_timeout_sec=0.04)
+    app.state.llm_override = llm
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "setup", "callSid": "CA-STALL-1"})
+        ws.send_json({"type": "prompt", "voicePrompt": "A new accident."})
+        filler = ws.receive_json()
+        assert filler["type"] == "text"
+        assert "One moment" in filler["token"]
+
+        parts = []
+        while True:
+            msg = ws.receive_json()
+            parts.append(msg["token"])
+            if msg["last"] is True:
+                break
+        assert "is anyone hurt?" in "".join(parts)
+        assert llm.calls == 2
+
+
+def test_checkin_hello_does_not_cancel_inflight_generation():
+    fake = FakeStreamingLLM([["I'm here. First, is anyone hurt?"]], delay_sec=0.05)
+    app.state.llm_override = fake
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "setup", "callSid": "CA-HELLO-1"})
+        ws.send_json({"type": "prompt", "voicePrompt": "A new accident."})
+        ws.send_json({"type": "prompt", "voicePrompt": "Hello?"})
+
+        parts = []
+        while True:
+            msg = ws.receive_json()
+            parts.append(msg["token"])
+            if msg["last"] is True:
+                break
+
+    assert "is anyone hurt?" in "".join(parts)
+    assert len(fake.seen_histories) == 1
