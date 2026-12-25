@@ -58,8 +58,13 @@ On a standard single-leg phone call, merging a 3rd person on a mobile phone send
 - **For unstructured policy wording — YES RAG (`pgvector`):** Reserved strictly for natural-language policy clause Q&A (e.g., rental reimbursement rules, exclusions) with strict grounding (`GR-05`).
 - **MCP:** **Not required in V1** (`DEC-04`). Direct Python tools behind our stage-gated registry are faster, simpler, and enforce hard security/stage gates cleanly.
 
-#### Q7: Why Google Gemini as default LLM/Vision instead of only OpenAI or Claude?
-Gemini offers very fast streaming time-to-first-token (critical for natural phone feel), built-in native vision for MMS photos, low cost for running 19-case evaluation suites, and official Twilio Conversation Relay starter support. Better yet, our `llm_factory.py` is **model-agnostic** (`DEC-02`) — switching to OpenAI (`gpt-4.1`) or Claude (`claude-sonnet`) is a single environment variable change, letting us benchmark providers directly in LangSmith.
+#### Q7: Why Google Gemini 4 (`gemini-4-hydrogen` & `gemini-embedding-001`) as default instead of only OpenAI or Claude?
+`gemini-4-hydrogen` offers fast streaming time-to-first-token (critical for natural phone feel), built-in native vision for MMS photos, low cost for running 19-case evaluation suites, and official Twilio Conversation Relay starter support. `gemini-embedding-001` converts policy document chunks into vectors for `pgvector` RAG search. Better yet, our `llm_factory.py` is **model-agnostic** (`DEC-02`) — switching to OpenAI (`gpt-4.1`) or Claude (`claude-sonnet`) is a single environment variable change, letting us benchmark providers directly in LangSmith.
+
+#### Q7b: What is Mem0, and how do we use it alongside PostgreSQL?
+**Mem0** (`mem0.ai`) is a dedicated **AI memory layer** that automatically extracts, stores, and retrieves long-term personal facts across separate conversations (like a caller's preferred name, recent incident context, or preference for PIN verification).
+- **How it works in ClaimConnect:** At call start (`setup`), we run a fast non-blocking Mem0 lookup (1.5s timeout) keyed by the caller's phone hash so Sarah can greet returning callers naturally (*"Welcome back, Jordan"*). After the call ends, a background task saves key takeaways to Mem0 so live turns never slow down.
+- **Boundary vs. Postgres:** Mem0 is for **conversational memory & personalization only** — **PostgreSQL** remains the sole authoritative source of truth for claim status (`CLM-XXXX`), policy dates/limits, and verification state (`DEC-05`).
 
 #### Q8: How do we guarantee Sarah won't sound scripted, force `YYYY-MM-DD`, loop on silence, or hang idle?
 All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered in `03-TECH-DESIGN.md`:
@@ -77,8 +82,8 @@ All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered
 - **Why Railway over GCP / Cloud Run (`DEC-10`)?**
   - **You CAN run ClaimConnect on Google Cloud Run** (Cloud Run supports WebSockets up to 60 minutes per call, and our FastAPI container is 100% portable).
   - **Tradeoff:** GCP requires extra setup (IAM, Artifact Registry, Cloud SQL Auth Proxy / VPC, GCS bucket for photos) and **Cloud SQL** starts around ~$10–$25+/month unless you have GCP credits — whereas Railway ships FastAPI + Postgres + volume in 5 minutes from one dashboard for ~$5/month.
-  - **Other alternatives:** *Render* (free tier sleeps, dropping judge calls) and *Fly.io + Supabase/Neon* (splits app & DB across two platforms).
-  - **Revisit trigger:** Easy to switch to **Cloud Run + Cloud SQL/Neon + GCS** if you have GCP credits or want GCP specifically on your FDE portfolio.
+  - **Other alternatives:** *AWS ECS/App Runner* (heavier IAM/VPC/RDS setup for a hackathon), *Render* (free tier sleeps, dropping judge calls), and *Fly.io + Supabase/Neon* (splits app & DB across two platforms).
+  - **Locked Decision:** Keep **Railway** for V1 (`DEC-10`); easy to move our FastAPI container to **GCP Cloud Run + Cloud SQL/Neon + GCS** later if needed.
 
 ---
 
