@@ -83,13 +83,21 @@ All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered
 1. **Non-scripted speech:** Prompt bans tool narration (*"let me note that"*) and treats tool directives as internal guidance, not scripts.
 2. **Natural dates:** Accepts *"April 12th, 1985"*, *"yesterday"*, etc., normalized silently without ever asking for `YYYY-MM-DD`.
 3. **Anti-loop silence timer:** Server-side `silence_guard.py` waits patiently and sends at most 2 short varied check-ins (never repeating the full question) before saving a draft and cleanly disconnecting.
-4. **No post-result idle hang:** Immediately after sharing a claim number or status, `WRAP_UP` asks *"Is there anything else I can help with today?"* and sends Twilio `{"type": "end"}` on *"No"* or after 8s of silence.
+4. **No post-result idle hang:** Immediately after sharing a claim number or status, `WRAP_UP` asks *"Is there anything else I can help with today?"* and sends Twilio `{"type": "end"}` on *"No"* or after 10s of silence.
+
+#### Q13: What does `GR` mean (`GR-01`–`GR-05`), and why does `GR-01` use Regex + a `trigger_safety_escalation` tool instead of only an LLM?
+**GR** stands for **Guardrail Requirement** (from `01-FRD.md`, alongside `FR` = Functional, `DR` = Dashboard, `NFR` = Non-Functional):
+- **`GR-01`** Safety / 911 escalation first | **`GR-02`** Hard auth gate | **`GR-03`** No fault/cost/payout guesses | **`GR-04`** Verbal read-back + SHA-256 digest + explicit "yes" | **`GR-05`** Grounded SQL + RAG policy answers only.
+
+For **`GR-01`**, we use a **two-layer hybrid defense-in-depth** design:
+1. **Layer 1 — Deterministic Regex (`< 1ms` in `guardrail_router`):** Catches explicit emergency words (*"bleeding"*, *"neck hurts"*, *"chest pain"*, *"fire"*, *"911"*, *"trapped"*) with **zero extra latency**, zero extra token cost, and 100% deterministic audit-proof enforcement before the LLM runs.
+2. **Layer 2 — LLM-invoked `trigger_safety_escalation` tool (`tool_registry.py`):** Always available pre-auth and post-auth on Sarah's normal turn (no separate classifier round-trip!). Catches subtle emergencies regex might miss (e.g., *"my toddler isn't waking up in the backseat"* or *"fuel is leaking"*), flips `safety_status = "unsafe"`, logs `GR-01 escalated` + a callback request, blocks all claim tools, and advises dialing 911.
 
 ---
 
 ### 3. Infrastructure & Deployment
 
-#### Q13: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
+#### Q14: What is Railway (vs. Streamlit Community Cloud & GCP / Cloud Run), and why did we pick it?
 - **Railway vs. Streamlit Community Cloud:** Streamlit Community Cloud only hosts lightweight Python UI apps (no custom FastAPI WebSockets, no Postgres DB, sleeps when idle). **Railway** (`railway.com`) is a full backend + database cloud that auto-deploys FastAPI from GitHub with always-on HTTPS/WSS, one-click managed **PostgreSQL (`pgvector`)**, and persistent disk volumes (~$5/month Hobby tier).
 - **Why Railway over GCP / Cloud Run (`DEC-10`)?**
   - **You CAN run ClaimConnect on Google Cloud Run** (Cloud Run supports WebSockets up to 60 minutes per call, and our FastAPI container is 100% portable).
@@ -97,7 +105,7 @@ All four are formally mandated in `01-FRD.md` (`NFR-02`, `FR-13`) and engineered
   - **Other alternatives:** *AWS ECS/App Runner* (heavier IAM/VPC/RDS setup for a hackathon), *Render* (free tier sleeps, dropping judge calls), and *Fly.io + Supabase/Neon* (splits app & DB across two platforms).
   - **Locked Decision:** Keep **Railway** for V1 (`DEC-10`); easy to move our FastAPI container to **GCP Cloud Run + Cloud SQL/Neon + GCS** later if needed.
 
-#### Q14: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
+#### Q15: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
 It is a **SQLAlchemy async connection URL** split into three parts:
 - **`sqlite`** — Uses SQLite, a lightweight single-file local database (so you don't need to install or run a Postgres server on your Mac during development and offline tests).
 - **`+aiosqlite`** — The async Python driver so database reads/writes never block FastAPI's real-time voice WebSocket loop.
@@ -105,7 +113,7 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 **Can you name it anything?** Yes — set `DATABASE_URL` in your local `.env` to any folder and `.db` filename you prefer (e.g., `sqlite+aiosqlite:///./data/my_claims.db`). `app/db/database.py` creates the directory and file automatically, and `.gitignore` ignores `data/` and `*.db` so local test data is never committed. In production on **Railway**, swap `DATABASE_URL` to Railway's managed **PostgreSQL** URL (`postgresql+psycopg://...`) with zero code changes.
 
-#### Q15: What is the SQLAlchemy ORM layer, and why do we use it?
+#### Q16: What is the SQLAlchemy ORM layer, and why do we use it?
 **ORM (Object-Relational Mapper)** translates between Python objects and relational database tables so we don't have to hand-write dialect-specific raw SQL strings everywhere:
 - **Tables as classes (`app/db/models.py`):** Each Python class (`Policy`, `PolicyCoverage`, `Vehicle`, `Claim`, `GuardrailAuditEvent`) maps to a database table, and its typed attributes map to columns.
 - **Pythonic queries:** Calls like `session.add(claim)` and `select(Policy).where(...)` are compiled into safe, parameterized SQL automatically.
@@ -115,10 +123,10 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 
 ### 4. Hackathon & Judge Testing
 
-#### Q16: How can a Devpost judge call the hotline cold without pre-registering?
+#### Q17: How can a Devpost judge call the hotline cold without pre-registering?
 When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
-#### Q17: What Twilio Voice AI Hackathon rules must we remember?
+#### Q18: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.

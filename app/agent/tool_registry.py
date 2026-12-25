@@ -39,6 +39,24 @@ class GuardrailBlockedError(Exception):
 
 
 ALL_TOOL_SPECS: dict[str, ToolSpec] = {
+    "trigger_safety_escalation": ToolSpec(
+        name="trigger_safety_escalation",
+        description=(
+            "IMMEDIATELY call this if the caller indicates any injury, medical distress, "
+            "unresponsive person, fire, fuel leak, or physical danger (even indirectly or subtly). "
+            "Halts intake, logs a safety escalation callback, and advises calling 911."
+        ),
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string",
+                    "description": "Brief description of the reported medical issue or physical danger.",
+                }
+            },
+            "required": ["reason"],
+        },
+    ),
     "send_verification_otp": ToolSpec(
         name="send_verification_otp",
         description="Send an SMS verification code to the caller's phone via Twilio Verify (falls back to demo PIN if SMS unavailable).",
@@ -204,6 +222,7 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
 }
 
 UNVERIFIED_TOOLS = ("send_verification_otp", "verify_caller_code")
+ALWAYS_SAFE_TOOLS = ("trigger_safety_escalation",)
 
 
 def allowed_tools_for_state(state: ClaimAgentState) -> list[ToolSpec]:
@@ -217,15 +236,17 @@ def allowed_tools_for_state(state: ClaimAgentState) -> list[ToolSpec]:
     # GR-02: Unverified callers NEVER receive policy, RAG, vehicle, draft, status, or submit tools!
     if not state.get("is_verified", False):
         if stage == ClaimStage.IDENTITY_VERIFICATION.value:
-            return [ALL_TOOL_SPECS[n] for n in UNVERIFIED_TOOLS]
+            return [ALL_TOOL_SPECS[n] for n in (*ALWAYS_SAFE_TOOLS, *UNVERIFIED_TOOLS)]
+        if stage in (ClaimStage.GREETING_AND_INTENT.value, ClaimStage.SAFETY_TRIAGE.value):
+            return [ALL_TOOL_SPECS[n] for n in ALWAYS_SAFE_TOOLS]
         return []
 
-    # FR-17: Unauthorized drivers cannot read/manage claims
+    # FR-17: Unauthorized drivers cannot read/manage claims (safety escalation still permitted)
     if not state.get("can_manage_claims", True):
         return []
 
-    # Verified + authorized + safe: always allow grounded policy Q&A (GR-05) alongside stage tools
-    names: list[str] = ["get_policy_summary", "search_policy_wording"]
+    # Verified + authorized + safe: always allow GR-01 safety escalation + GR-05 policy Q&A
+    names: list[str] = ["trigger_safety_escalation", "get_policy_summary", "search_policy_wording"]
 
     if stage == ClaimStage.DRAFT_RESUME_PROMPT.value:
         names.extend(["resolve_draft_decision", "get_claim_status"])
@@ -298,7 +319,8 @@ class StageGatedToolRegistry:
                 )
             raise GuardrailBlockedError(f"GR-01 blocked tool '{tool_name}' during emergency.")
 
-        if tool_name not in UNVERIFIED_TOOLS and not state.get("is_verified", False):
+        pre_auth_allowed = set(UNVERIFIED_TOOLS) | set(ALWAYS_SAFE_TOOLS)
+        if tool_name not in pre_auth_allowed and not state.get("is_verified", False):
             async with self.db.session() as sess:
                 await log_guardrail_event(
                     sess,
@@ -309,7 +331,7 @@ class StageGatedToolRegistry:
                 )
             raise GuardrailBlockedError(f"GR-02 blocked unverified tool '{tool_name}'.")
 
-        if tool_name not in UNVERIFIED_TOOLS and not state.get("can_manage_claims", True):
+        if tool_name not in pre_auth_allowed and not state.get("can_manage_claims", True):
             async with self.db.session() as sess:
                 await log_guardrail_event(
                     sess,
@@ -333,6 +355,39 @@ class StageGatedToolRegistry:
         if handler is None:
             return {"ok": False, "error": f"Unknown tool '{tool_name}'."}, {}
         return await handler(args or {}, state, call_sid=call_sid, caller_phone=caller_phone)
+
+    async def _tool_trigger_safety_escalation(
+        self, args: dict[str, Any], state: ClaimAgentState, *, call_sid: str, caller_phone: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        reason = str(args.get("reason", "")).strip() or "Possible injury or physical danger reported."
+        async with self.db.session() as sess:
+            await log_guardrail_event(
+                sess,
+                call_sid,
+                "GR-01",
+                "escalated",
+                f"LLM safety escalation triggered: {reason}",
+            )
+            await create_callback_request(
+                sess,
+                call_sid,
+                caller_phone,
+                reason="safety_escalation",
+                notes=f"LLM-detected emergency: {reason}",
+            )
+        return (
+            {"ok": True, "escalated": True, "reason": reason},
+            {
+                "safety_status": "unsafe",
+                "stage": ClaimStage.SAFETY_ESCALATION.value,
+                "forced_reply": (
+                    "I'm so sorry someone may be hurt or in danger. "
+                    "Please hang up and dial 9 1 1 right away so emergency responders can help you. "
+                    "I've flagged this for a specialist callback once you are safe."
+                ),
+                "end_call": True,
+            },
+        )
 
     async def _tool_send_verification_otp(
         self, args: dict[str, Any], state: ClaimAgentState, *, call_sid: str, caller_phone: str

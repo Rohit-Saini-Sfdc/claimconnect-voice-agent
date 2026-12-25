@@ -313,6 +313,12 @@ class ClaimWorkflowOrchestrator:
         tool_round = int(state.get("tool_round", 0))
 
         # --- 1. GR-01 SAFETY FIRST (Highest Priority — evaluated on caller turn) ---
+        if safety_status == "unsafe" and state.get("forced_reply"):
+            return {
+                "stage": ClaimStage.SAFETY_ESCALATION.value,
+                "end_call": True,
+            }
+
         if tool_round == 0:
             sig = detect_emergency_signal(user_msg, stage)
             if sig == "unsafe" or safety_status == "unsafe":

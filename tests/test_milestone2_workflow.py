@@ -174,8 +174,12 @@ def test_gr02_hard_auth_gate_and_three_attempt_lockout(tmp_path: Path):
 
         st = await orch.run_turn(st, "What is my collision deductible and status of CLM-1042?")
         assert st["stage"] == ClaimStage.IDENTITY_VERIFICATION.value
-        # Only verification tools were offered to LLM — ZERO policy or claim tools!
-        assert set(llm.offered_tool_names[0]) == {"send_verification_otp", "verify_caller_code"}
+        # Only verification + safety escalation tools offered — ZERO policy or claim tools!
+        assert set(llm.offered_tool_names[0]) == {
+            "trigger_safety_escalation",
+            "send_verification_otp",
+            "verify_caller_code",
+        }
 
         # Redundant Python execution gate blocks direct unauthorized tool attempt
         with pytest.raises(GuardrailBlockedError, match="GR-02"):
@@ -527,6 +531,59 @@ def test_gr03_output_guard_blocks_repair_cost_estimate(tmp_path: Path):
 
     audits = asyncio.run(run())
     assert len(audits) == 1 and audits[0].outcome == "enforced"
+
+
+def test_gr01_llm_trigger_safety_escalation_catches_subtle_emergency(tmp_path: Path):
+    """Hybrid GR-01 Layer 2: Subtle danger missed by regex is caught via trigger_safety_escalation tool."""
+
+    async def run():
+        db, settings = await _init_db(tmp_path)
+        subtle_msg = "My toddler in the backseat isn't waking up after the bump."
+        # Confirm regex layer treats this subtle wording as neutral, so Layer 2 LLM tool handles it
+        assert detect_emergency_signal(subtle_msg, ClaimStage.INCIDENT_INTAKE.value) == "neutral"
+
+        llm = ScriptedToolLLM(
+            [
+                [
+                    TurnEvent(
+                        kind="tool_call",
+                        tool_name="trigger_safety_escalation",
+                        tool_args={"reason": "Unresponsive toddler in backseat"},
+                    )
+                ]
+            ]
+        )
+        orch = ClaimWorkflowOrchestrator(db=db, settings=settings, llm=llm)
+        st = initial_call_state("CA-GR01-SUBTLE", "+15559990000")
+        st = await orch.run_turn(st, subtle_msg)
+
+        assert st["safety_status"] == "unsafe"
+        assert st["stage"] == ClaimStage.SAFETY_ESCALATION.value
+        assert "9 1 1" in st["reply_text"]
+        assert st["end_call"] is True
+        assert allowed_tools_for_state(st) == []
+
+        async with db.session() as sess:
+            audits = (
+                await sess.execute(
+                    select(GuardrailAuditEvent).where(
+                        GuardrailAuditEvent.call_sid == "CA-GR01-SUBTLE"
+                    )
+                )
+            ).scalars().all()
+            cbs = (
+                await sess.execute(
+                    select(CallbackRequest).where(
+                        CallbackRequest.call_sid == "CA-GR01-SUBTLE"
+                    )
+                )
+            ).scalars().all()
+        await db.dispose()
+        return audits, cbs
+
+    audits, cbs = asyncio.run(run())
+    assert len(audits) == 1 and audits[0].guardrail_id == "GR-01" and audits[0].outcome == "escalated"
+    assert len(cbs) == 1 and cbs[0].reason == "safety_escalation"
 
 
 def test_j6_dropped_call_draft_recovery_and_dtmf_keypad_verification(tmp_path: Path):
