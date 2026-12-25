@@ -4,11 +4,11 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `03-TECH-DESIGN` |
-| **Version** | `1.1 (Milestone 1 Streaming Voice Implemented)` |
+| **Version** | `1.2 (Milestone 2 LangGraph & Guardrails Implemented)` |
 | **Date** | `2026-12-24` |
 | **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4) & [02-SPECS.md](./02-SPECS.md) (v1.3) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Active Reference *(Milestone 1 live on `app/main.py`; Milestone 2+ next)* |
+| **Status** | Active Reference *(Milestone 2 live on `app/agent/graph.py` + `app/db/`; Milestone 3 next)* |
 
 ---
 
@@ -248,21 +248,21 @@ sequenceDiagram
 
 ---
 
-## 4. LangGraph Architecture & Deterministic Guardrail Enforcement
+## 4. LangGraph Architecture & Deterministic Guardrail Enforcement (`app/agent/graph.py`)
 
 ```mermaid
 flowchart TD
-    Start([Incoming Caller Turn / Event]) --> GuardCheck["1. Deterministic Policy Router\n(Evaluates GR-01 -> GR-05 in Python)"]
-    GuardCheck -->|"GR-01 injury/unsafe"| SafeEsc["safety_escalation\n(Advise 911 + Log Callback)"]
-    GuardCheck -->|"GR-02 unverified & attempts >= 3"| AuthFail["auth_failed_callback\n(Block Data + Log Callback)"]
-    GuardCheck -->|"FR-17 verified & !can_manage_claims"| NoAuth["not_authorized_callback\n(Block Data + Log Callback)"]
-    GuardCheck -->|"Valid active stage"| AgentNode["2. Streaming Conversational Agent Node\n(Model-Agnostic LLM + Allowed Stage Tools Only)"]
-    AgentNode -->|"Tool call requested"| ToolGate["3. Stage-Gated Tool Registry\n(Validates Pydantic args + Stage + Server-Only Facts)"]
-    ToolGate -->|"State mutated"| GuardCheck
-    AgentNode -->|"Spoken text streamed"| End([Stream to Twilio WS + Emit SSE])
-    SafeEsc --> End
-    AuthFail --> End
-    NoAuth --> End
+    Start(["START (Incoming Caller Turn)"]) --> Router["1. guardrail_router\nDeterministic Python Policy & Stage Router\n- GR-01 injury/911 detection (sticky)\n- Intent classification & safety clearance\n- GR-02 3-attempt auth lockout check\n- POLICY_LOAD: SQL lookup / FR-05 auto-provision / FR-17 role check\n- Auto-advance: Draft -> Duplicate Check (FR-14) -> SHA-256 Digest (GR-04)"]
+
+    Router -->|"forced_reply set\n(SAFETY_ESCALATION /\nAUTH_FAILED_CALLBACK /\nNOT_AUTHORIZED_CALLBACK)"| Finalize["4. finalize_node\n- GR-03 output guard (blocks fault/cost claims)\n- Strips [[END_CALL]] marker\n- Blocks hang-up if reply ends with '?'"]
+
+    Router -->|"valid active stage"| Agent["2. agent_node\n- Filters allowed_tools_for_state(state)\n  (Unverified: ONLY verify tools;\n   Post-tool round: speak-only anti-loop)\n- Model-agnostic stream_turn() + 2.5s silent hedge\n- Streams spoken chunks live to Twilio WS"]
+
+    Agent -->|"pending_tool_calls\n(tool_round < 3)"| ToolGate["3. tool_gate (tool_registry.py)\n- Re-enforces GR-01 / GR-02 / FR-17 in Python\n- Executes SQL / Verify / RAG / Digest / Submit\n- Logs GuardrailAuditEvent & updates ClaimAgentState"]
+
+    ToolGate -->|"state updated\n(tool_round + 1)"| Router
+    Agent -->|"spoken reply ready"| Finalize
+    Finalize --> Done(["END (Reply + Optional Twilio end)"])
 ```
 
 ### How Each Guardrail Is Enforced in Code (Zero Prompt-Only Trust)
