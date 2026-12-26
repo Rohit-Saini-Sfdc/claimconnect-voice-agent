@@ -148,7 +148,7 @@ class GeminiVoiceClient:
         )
         async for chunk in stream:
             fcs = getattr(chunk, "function_calls", None)
-            if fcs:
+            if fcs and tools:
                 for idx, fc in enumerate(fcs):
                     yield TurnEvent(
                         kind="tool_call",

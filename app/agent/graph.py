@@ -212,6 +212,16 @@ def _stage_directive_for(
         )
     if stage == ClaimStage.IDENTITY_VERIFICATION.value:
         attempts = int(state.get("verification_attempts", 0))
+        turn_executed = set(state.get("turn_tools_executed") or [])
+        if "verify_caller_code" in turn_executed:
+            remaining = max(0, 3 - attempts)
+            return (
+                f"The verification code the caller just gave did NOT match (attempt {attempts} of 3; "
+                f"{remaining} attempt{'s' if remaining != 1 else ''} remaining). "
+                "Do NOT call any tools right now. Politely let them know that code didn't match "
+                "without hinting which digit was wrong, and ask them to double-check their SMS code "
+                "or try their 4-digit fallback PIN."
+            )
         if state.get("otp_sent", False) and attempts == 0:
             return (
                 "A 6-digit SMS verification code was just texted to the caller's phone. "
@@ -634,17 +644,25 @@ class ClaimWorkflowOrchestrator:
         # Collect turn events with silent hedged retry for first event
         events = await self._run_hedged_turn(messages, sys_prompt, tools, stream_cb)
 
+        allowed_pass_names = {t.name for t in tools}
         tool_calls: list[dict[str, Any]] = []
         spoken_parts: list[str] = []
         for ev in events:
             if ev.kind == "tool_call" and ev.tool_name:
-                tool_calls.append(
-                    {
-                        "name": ev.tool_name,
-                        "args": ev.tool_args,
-                        "id": ev.tool_call_id,
-                    }
-                )
+                if ev.tool_name in allowed_pass_names:
+                    tool_calls.append(
+                        {
+                            "name": ev.tool_name,
+                            "args": ev.tool_args,
+                            "id": ev.tool_call_id,
+                        }
+                    )
+                else:
+                    logger.warning(
+                        "Ignoring disallowed/repeat tool call '%s' on tool_round=%s",
+                        ev.tool_name,
+                        state.get("tool_round", 0),
+                    )
             elif ev.kind == "text" and ev.text:
                 spoken_parts.append(ev.text)
 
@@ -655,6 +673,13 @@ class ClaimWorkflowOrchestrator:
             }
 
         reply_text = "".join(spoken_parts).strip()
+        if not reply_text and "verify_caller_code" in turn_executed and not state.get("is_verified", False):
+            remaining = max(0, 3 - int(state.get("verification_attempts", 0)))
+            reply_text = (
+                f"That code didn't match — you have {remaining} "
+                f"{'try' if remaining == 1 else 'tries'} left. "
+                "Please double-check your text message and read the code again, or enter your 4-digit fallback PIN."
+            )
         updates: dict[str, Any] = {
             "pending_tool_calls": [],
             "reply_text": reply_text,

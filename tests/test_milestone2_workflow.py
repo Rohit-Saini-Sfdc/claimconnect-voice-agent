@@ -736,3 +736,37 @@ def test_gr01_semantic_safety_all_clear_and_no_false_yes_escalation(tmp_path: Pa
 
     asyncio.run(_run())
 
+
+def test_gr02_wrong_otp_counts_only_once_per_turn_even_if_llm_retries(tmp_path: Path):
+    """Ensure 1 wrong OTP burns ONLY 1 of 3 attempts even if LLM hallucinates a repeat verify_caller_code on round 2."""
+
+    async def _run():
+        db, settings = await _init_db(tmp_path)
+        try:
+            llm = ScriptedToolLLM(
+                [
+                    [TurnEvent(kind="text", text="Please share your verification code.")],
+                    # Turn 2 round 0: caller gave 1 wrong code
+                    [TurnEvent(kind="tool_call", tool_name="verify_caller_code", tool_args={"code": "015628"})],
+                    # Turn 2 round 1: misbehaving LLM tries to call verify_caller_code again in the SAME turn!
+                    [TurnEvent(kind="tool_call", tool_name="verify_caller_code", tool_args={"code": "15628"})],
+                ]
+            )
+            orch = ClaimWorkflowOrchestrator(db=db, llm=llm, settings=settings)
+            st = initial_call_state("CA-OTP-1TRY", "+15551110088")
+
+            st = await orch.run_turn(st, "Check my existing claim.")
+            assert st["stage"] == ClaimStage.IDENTITY_VERIFICATION.value
+
+            st = await orch.run_turn(st, "0 1 5 6 2 8")
+            assert st["verification_attempts"] == 1
+            assert st["is_verified"] is False
+            assert st["stage"] == ClaimStage.IDENTITY_VERIFICATION.value
+            assert st["end_call"] is False
+            assert "2 tries left" in st["reply_text"]
+        finally:
+            await db.dispose()
+
+    asyncio.run(_run())
+
+
