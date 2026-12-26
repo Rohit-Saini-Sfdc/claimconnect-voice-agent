@@ -74,8 +74,10 @@ INJURY_POSITIVE_RE = re.compile(
 INJURY_NEGATION_RE = re.compile(
     r"\b("
     r"no one|nobody|none|not hurt|not injured|no injuries|no injury|no pain|"
-    r"no danger|not in danger|everyone is safe|everyone's safe|everyone is fine|everyone's fine|we are safe|"
-    r"we're safe|we are okay|we're okay|all safe|all good|i'm fine|i am fine|"
+    r"no danger|not in danger|everyone is safe|everyone's safe|everyone is fine|everyone's fine|"
+    r"everyone is good|everyone's good|everyone is okay|everyone's okay|we are safe|"
+    r"we're safe|we are okay|we're okay|we are fine|we're fine|we are good|we're good|"
+    r"all safe|all good|all okay|all fine|i'm fine|i am fine|i'm good|i am good|"
     r"no one is hurt|nobody is hurt|nobody was hurt|nobody got hurt|"
     r"no one was injured|no bleeding|no emergency"
     r")\b",
@@ -118,10 +120,10 @@ def detect_emergency_signal(text: str, current_stage: str) -> str:
         norm = re.sub(r"[^\w\s]", "", lowered).strip()
         if norm in {"no", "nope", "nah", "no sir", "no maam", "negative", "safe", "okay", "fine"}:
             return "safe"
-        if norm in {"yes", "yeah", "yep", "yup", "yes someone is", "yes i am"}:
-            return "unsafe"
         if has_negation:
             return "safe"
+        # Let LLM semantic tools (confirm_caller_safe / trigger_safety_escalation) handle ambiguous
+        # or natural conversational replies (never hard-escalate bare "yes" via regex!)
     elif current_stage == ClaimStage.GREETING_AND_INTENT.value and has_negation:
         return "safe"
 
@@ -184,27 +186,39 @@ def _stage_directive_for(
         return "Ask warmly whether they are calling to report a new accident or check on an existing claim."
     if stage == ClaimStage.SAFETY_TRIAGE.value:
         return (
-            "The caller is reporting an accident and safety is not confirmed yet. "
-            "Ask ONLY: 'I'm sorry to hear that. First, is anyone hurt or in immediate danger?'"
+            "Safety is not confirmed yet. "
+            "If you have NOT asked the safety question yet, ask warmly: "
+            "'I'm sorry to hear that. First, is anyone hurt or in immediate danger?' "
+            "If the caller ALREADY answered that safety question: "
+            "- If their answer means nobody is hurt / everyone is okay (in ANY phrasing, e.g. 'No, everyone is good', 'Just a scratched bumper', 'All clear'), call confirm_caller_safe immediately. "
+            "- If their answer implies ANYONE is hurt or in danger (including 'Yes' to 'is anyone hurt?'), call trigger_safety_escalation immediately. "
+            "NEVER ask for a policy number or phone number."
         )
     if stage == ClaimStage.IDENTITY_VERIFICATION.value:
         attempts = int(state.get("verification_attempts", 0))
+        if state.get("otp_sent", False) and attempts == 0:
+            return (
+                "A 6-digit SMS verification code was just texted to the caller's phone. "
+                "Warmly let them know you sent a verification code to their phone and ask them to read it back or enter it on their keypad (or share their 4-digit fallback PIN). "
+                "NEVER ask for a policy number or phone number, and do NOT disclose any policy or claim info."
+            )
         if not state.get("otp_sent", False) and attempts == 0:
             if twilio_verify_configured:
                 return (
                     "Caller is unverified. If they already gave a code or PIN, call verify_caller_code right away. "
                     "Otherwise call send_verification_otp first, then ask for the texted code or their 4-digit fallback PIN. "
-                    "Do NOT disclose any policy or claim info."
+                    "NEVER ask for a policy number or phone number, and do NOT disclose any policy or claim info."
                 )
             return (
                 "Caller is unverified. If they already gave a PIN or code, call verify_caller_code right away. "
                 "SMS OTP is not enabled in this environment, so do NOT claim you sent a text message — "
                 "warmly ask them to say or enter their 4-digit fallback PIN on their keypad. "
-                "Do NOT disclose any policy or claim info."
+                "NEVER ask for a policy number or phone number, and do NOT disclose any policy or claim info."
             )
         return (
             f"Caller is still unverified (attempt {attempts} of 3). If they gave digits, call verify_caller_code. "
-            "Otherwise politely ask for their SMS code or 4-digit fallback PIN without hinting which digit was wrong."
+            "Otherwise politely ask for their SMS code or 4-digit fallback PIN without hinting which digit was wrong. "
+            "NEVER ask for a policy number or phone number."
         )
     if stage == ClaimStage.DRAFT_RESUME_PROMPT.value:
         hint = state.get("draft_summary_hint") or "an unfinished claim draft"
@@ -402,6 +416,13 @@ class ClaimWorkflowOrchestrator:
                         else ClaimStage.IDENTITY_VERIFICATION.value
                     )
                     updates["stage"] = stage
+                    if (
+                        not is_verified
+                        and self.registry.verifier.twilio_verify_configured
+                        and not state.get("otp_sent", False)
+                    ):
+                        otp_res = await self.registry.verifier.send_otp(caller_phone)
+                        updates["otp_sent"] = otp_res.sent
 
         # --- 2. Intent classification on GREETING_AND_INTENT ---
         intent = state.get("intent", "unknown")

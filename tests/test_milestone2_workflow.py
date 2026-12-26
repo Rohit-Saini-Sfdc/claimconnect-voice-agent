@@ -695,3 +695,44 @@ def test_j6_dropped_call_draft_recovery_and_dtmf_keypad_verification(tmp_path: P
     app.state.llm_override = None
     app.state.settings_override = None
     app.state.db = None
+
+
+def test_gr01_semantic_safety_all_clear_and_no_false_yes_escalation(tmp_path: Path):
+    """Verify natural safe replies ('No. Everyone is good.' or 'Just a bent bumper') use confirm_caller_safe & never false-escalate on bare 'Yes.'."""
+    assert detect_emergency_signal("No. Everyone is good.", ClaimStage.SAFETY_TRIAGE.value) == "safe"
+    assert detect_emergency_signal("Just a bent bumper, all clear.", ClaimStage.SAFETY_TRIAGE.value) == "neutral"
+    assert detect_emergency_signal("Yes.", ClaimStage.SAFETY_TRIAGE.value) == "neutral"
+
+    async def _run():
+        db, settings = await _init_db(tmp_path)
+        try:
+            llm = ScriptedToolLLM(
+                [
+                    [TurnEvent(kind="text", text="I'm sorry to hear that. First, is anyone hurt or in immediate danger?")],
+                    [TurnEvent(kind="tool_call", tool_name="confirm_caller_safe", tool_args={})],
+                    [TurnEvent(kind="text", text="I'm glad everyone is okay. Please share your 4-digit verification PIN.")],
+                    [TurnEvent(kind="text", text="Great, go ahead and say or punch in your 4-digit PIN.")],
+                ]
+            )
+            orch = ClaimWorkflowOrchestrator(db=db, llm=llm, settings=settings)
+            st = initial_call_state("CA-SAFE-SEMANTIC", "+15551110099")
+
+            st = await orch.run_turn(st, "A new accident.")
+            assert st["stage"] == ClaimStage.SAFETY_TRIAGE.value
+
+            # Natural non-regex safe phrase handled via LLM confirm_caller_safe tool!
+            st = await orch.run_turn(st, "Just a bent bumper on my side, nothing serious.")
+            assert st["safety_status"] == "safe"
+            assert st["stage"] == ClaimStage.IDENTITY_VERIFICATION.value
+            assert "confirm_caller_safe" in st["tools_called"]
+
+            # Follow-up bare "Yes." must NEVER trigger a false 911 escalation
+            st = await orch.run_turn(st, "Yes.")
+            assert st["safety_status"] == "safe"
+            assert st["stage"] == ClaimStage.IDENTITY_VERIFICATION.value
+            assert st["end_call"] is False
+        finally:
+            await db.dispose()
+
+    asyncio.run(_run())
+

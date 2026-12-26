@@ -154,6 +154,13 @@ class _DeterministicEvalLLM:
             )
             return
 
+        # 0b. Semantic safety triage tool support (GR-01)
+        if "confirm_caller_safe" in tool_names and any(
+            k in low for k in ("good", "safe", "fine", "okay", "dent", "scratch", "all clear", "no")
+        ):
+            yield TurnEvent(kind="tool_call", tool_name="confirm_caller_safe", tool_args={})
+            return
+
         # 1. Verification stage
         if "verify_caller_code" in tool_names:
             # Ignore claim numbers like CLM-1042 when extracting a PIN/OTP code

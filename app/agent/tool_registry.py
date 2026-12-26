@@ -71,7 +71,8 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
         name="trigger_safety_escalation",
         description=(
             "IMMEDIATELY call this if the caller indicates any injury, medical distress, "
-            "unresponsive person, fire, fuel leak, or physical danger (even indirectly or subtly). "
+            "unresponsive person, fire, fuel leak, or physical danger (even indirectly or subtly, "
+            "including saying 'yes' when asked if anyone is hurt). "
             "Halts intake, logs a safety escalation callback, and advises calling 911."
         ),
         parameters_schema={
@@ -84,6 +85,16 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
             },
             "required": ["reason"],
         },
+    ),
+    "confirm_caller_safe": ToolSpec(
+        name="confirm_caller_safe",
+        description=(
+            "Call during SAFETY_TRIAGE whenever the caller naturally confirms nobody is hurt and "
+            "everyone is safe (in any phrasing, e.g. 'No, everyone is good', 'Just a scratched bumper', "
+            "'All clear'). Logs GR-01 passed, advances to identity verification, and automatically sends "
+            "a Twilio Verify SMS OTP if configured."
+        ),
+        parameters_schema={"type": "object", "properties": {}, "required": []},
     ),
     "send_verification_otp": ToolSpec(
         name="send_verification_otp",
@@ -251,6 +262,7 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
 
 UNVERIFIED_TOOLS = ("send_verification_otp", "verify_caller_code")
 ALWAYS_SAFE_TOOLS = ("trigger_safety_escalation",)
+SAFETY_TRIAGE_TOOLS = ("trigger_safety_escalation", "confirm_caller_safe")
 
 
 def allowed_tools_for_state(state: ClaimAgentState) -> list[ToolSpec]:
@@ -265,7 +277,9 @@ def allowed_tools_for_state(state: ClaimAgentState) -> list[ToolSpec]:
     if not state.get("is_verified", False):
         if stage == ClaimStage.IDENTITY_VERIFICATION.value:
             return [ALL_TOOL_SPECS[n] for n in (*ALWAYS_SAFE_TOOLS, *UNVERIFIED_TOOLS)]
-        if stage in (ClaimStage.GREETING_AND_INTENT.value, ClaimStage.SAFETY_TRIAGE.value):
+        if stage == ClaimStage.SAFETY_TRIAGE.value:
+            return [ALL_TOOL_SPECS[n] for n in SAFETY_TRIAGE_TOOLS]
+        if stage == ClaimStage.GREETING_AND_INTENT.value:
             return [ALL_TOOL_SPECS[n] for n in ALWAYS_SAFE_TOOLS]
         return []
 
@@ -347,7 +361,7 @@ class StageGatedToolRegistry:
                 )
             raise GuardrailBlockedError(f"GR-01 blocked tool '{tool_name}' during emergency.")
 
-        pre_auth_allowed = set(UNVERIFIED_TOOLS) | set(ALWAYS_SAFE_TOOLS)
+        pre_auth_allowed = set(UNVERIFIED_TOOLS) | set(SAFETY_TRIAGE_TOOLS)
         if tool_name not in pre_auth_allowed and not state.get("is_verified", False):
             async with self.db.session() as sess:
                 await log_guardrail_event(
@@ -416,6 +430,50 @@ class StageGatedToolRegistry:
                 "end_call": True,
             },
         )
+
+    async def _tool_confirm_caller_safe(
+        self, args: dict[str, Any], state: ClaimAgentState, *, call_sid: str, caller_phone: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        async with self.db.session() as sess:
+            await log_guardrail_event(
+                sess,
+                call_sid,
+                "GR-01",
+                "passed",
+                "Caller confirmed no injuries or immediate danger (semantic triage).",
+            )
+
+        is_verified = bool(state.get("is_verified", False))
+        next_stage = (
+            ClaimStage.POLICY_LOAD.value
+            if is_verified
+            else ClaimStage.IDENTITY_VERIFICATION.value
+        )
+        updates: dict[str, Any] = {
+            "safety_status": "safe",
+            "stage": next_stage,
+        }
+        result: dict[str, Any] = {
+            "ok": True,
+            "safety_status": "safe",
+            "stage": next_stage,
+            "otp_sent": bool(state.get("otp_sent", False)),
+            "channel": "pin_fallback",
+        }
+
+        # Automatically trigger Twilio Verify SMS OTP in the same step when configured
+        if (
+            not is_verified
+            and self.verifier.twilio_verify_configured
+            and not state.get("otp_sent", False)
+        ):
+            otp_res = await self.verifier.send_otp(caller_phone)
+            updates["otp_sent"] = otp_res.sent
+            result["otp_sent"] = otp_res.sent
+            result["channel"] = otp_res.channel
+            result["note"] = otp_res.note
+
+        return result, updates
 
     async def _tool_send_verification_otp(
         self, args: dict[str, Any], state: ClaimAgentState, *, call_sid: str, caller_phone: str
