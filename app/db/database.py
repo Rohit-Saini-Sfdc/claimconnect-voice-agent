@@ -84,12 +84,15 @@ class Database:
         )
 
     async def init_db(self) -> None:
+        if self.is_postgres:
+            # Run in its own transaction so a missing pgvector extension never
+            # aborts the subsequent table-creation transaction on PostgreSQL.
+            try:
+                async with self.engine.begin() as ext_conn:
+                    await ext_conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            except Exception as exc:
+                logger.warning("pgvector extension not enabled: %s", exc)
         async with self.engine.begin() as conn:
-            if self.is_postgres:
-                try:
-                    await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-                except Exception as exc:
-                    logger.warning("pgvector extension not enabled: %s", exc)
             await conn.run_sync(Base.metadata.create_all)
 
     @asynccontextmanager
