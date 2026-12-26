@@ -770,3 +770,67 @@ def test_gr02_wrong_otp_counts_only_once_per_turn_even_if_llm_retries(tmp_path: 
     asyncio.run(_run())
 
 
+def test_step_by_step_intake_prompt_exposes_only_one_field_at_a_time():
+    """Verify INCIDENT_INTAKE prompt shows only the single next question and never dumps all missing fields."""
+    from app.agent.graph import _stage_directive_for
+    from app.agent.prompts import build_stage_system_prompt
+
+    st = initial_call_state("CA-STEP-1", "+15551110099")
+    st["is_verified"] = True
+    st["safety_status"] = "safe"
+    st["policy_number"] = "CC-DEMO-01"
+    st["stage"] = ClaimStage.INCIDENT_INTAKE.value
+    st["stage_directive"] = _stage_directive_for(st)
+
+    prompt = build_stage_system_prompt(st)
+    assert "next_question_to_ask: accident date" in prompt
+    assert "missing_incident_fields:" not in prompt
+    assert "Do NOT ask about time, location, or anything else yet." in prompt
+    assert "today:" in prompt
+
+    # Advance after date -> exposes ONLY approximate time
+    st["incident_date"] = "2026-12-25"
+    st["stage_directive"] = _stage_directive_for(st)
+    prompt2 = build_stage_system_prompt(st)
+    assert "next_question_to_ask: approximate time (or 'unknown')" in prompt2
+    assert "Do NOT ask about location or what happened yet." in prompt2
+
+
+def test_record_incident_details_infers_incident_type_and_returns_single_next_field(tmp_path: Path):
+    """Ensure describing what happened auto-fills incident_type and tool output returns only next_field_to_ask."""
+
+    async def _run():
+        db, settings = await _init_db(tmp_path)
+        try:
+            reg = StageGatedToolRegistry(db=db, settings=settings)
+            async with db.session() as sess:
+                from app.services.policy_service import load_or_provision_caller_policy
+
+                ctx = await load_or_provision_caller_policy(sess, "+15551110077")
+
+            st = initial_call_state("CA-INFER-1", "+15551110077")
+            st["is_verified"] = True
+            st["safety_status"] = "safe"
+            st["policy_id"] = ctx["policy_id"]
+            st["selected_vehicle_id"] = ctx["vehicles"][0]["vehicle_id"]
+            st["stage"] = ClaimStage.INCIDENT_INTAKE.value
+            st["incident_date"] = "2026-12-25"
+            st["incident_time"] = "3:00 PM"
+            st["location"] = "Main Street"
+
+            result, updates = await reg.execute(
+                "record_incident_details",
+                {"description": "Another car hit me from behind at a stop sign."},
+                st,
+            )
+            assert result["ok"] is True
+            assert updates["incident_type"] == "rear_end"
+            assert result["next_field_to_ask"] == "whether another driver was involved"
+            assert "missing_fields" not in result
+        finally:
+            await db.dispose()
+
+    asyncio.run(_run())
+
+
+

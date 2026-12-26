@@ -747,6 +747,10 @@ class StageGatedToolRegistry:
             updates["incident_type"] = normalize_incident_type(str(args["incident_type"]))
         if args.get("description"):
             updates["description"] = str(args["description"]).strip()
+            # Automatically classify incident_type from caller's spoken story so Sarah
+            # never has to ask an awkward form-style "what type of incident was it?" question.
+            if not updates.get("incident_type") and not state.get("incident_type"):
+                updates["incident_type"] = normalize_incident_type(updates["description"])
         if "other_driver_involved" in args and args["other_driver_involved"] is not None:
             updates["other_driver_involved"] = bool(args["other_driver_involved"])
         if (
@@ -825,7 +829,8 @@ class StageGatedToolRegistry:
             {
                 "ok": True,
                 "saved_fields": list(updates.keys()),
-                "missing_fields": remaining,
+                "next_field_to_ask": remaining[0] if remaining else None,
+                "remaining_fields_count": len(remaining),
                 "policy_in_force": updates.get("policy_in_force", state.get("policy_in_force")),
                 "policy_in_force_note": updates.get(
                     "policy_in_force_note", state.get("policy_in_force_note")

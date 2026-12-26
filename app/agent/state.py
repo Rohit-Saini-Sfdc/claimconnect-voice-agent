@@ -191,8 +191,8 @@ def missing_incident_fields(state: ClaimAgentState) -> list[str]:
         ("incident_date", "accident date"),
         ("incident_time", "approximate time (or 'unknown')"),
         ("location", "accident location"),
-        ("incident_type", "type of incident"),
         ("description", "brief description of what happened"),
+        ("incident_type", "type of incident"),
         ("other_driver_involved", "whether another driver was involved"),
         ("vehicle_drivable", "whether the vehicle is still drivable"),
     ]

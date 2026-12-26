@@ -192,6 +192,37 @@ def classify_initial_intent(text: str) -> str:
     return "unknown"
 
 
+_INCIDENT_FIELD_DIRECTIVES: dict[str, str] = {
+    "accident date": (
+        "Briefly acknowledge what the caller just said, then ask ONLY what day the accident happened "
+        "(accept natural dates like today or yesterday). Do NOT ask about time, location, or anything else yet."
+    ),
+    "approximate time (or 'unknown')": (
+        "Briefly acknowledge the date, then ask ONLY roughly what time it happened — let them know it's totally fine "
+        "if they aren't sure. Do NOT ask about location or what happened yet."
+    ),
+    "accident location": (
+        "Briefly acknowledge the time, then ask ONLY where the accident happened (street, intersection, or parking lot). "
+        "Do NOT ask what happened or about other drivers yet."
+    ),
+    "brief description of what happened": (
+        "Briefly acknowledge the location, then warmly ask ONLY for a short description of what happened. "
+        "Do NOT ask about other drivers or drivability yet."
+    ),
+    "type of incident": (
+        "Briefly acknowledge what they shared, then ask ONLY one short clarifying question about what kind of incident "
+        "it was (for example, a collision, hail, or windshield damage)."
+    ),
+    "whether another driver was involved": (
+        "Briefly acknowledge what happened, then ask ONLY whether another vehicle or driver was involved. "
+        "Do NOT ask if the car is drivable yet."
+    ),
+    "whether the vehicle is still drivable": (
+        "Briefly acknowledge their answer, then ask ONLY whether their vehicle is still safe to drive."
+    ),
+}
+
+
 def _stage_directive_for(
     state: ClaimAgentState,
     *,
@@ -203,8 +234,8 @@ def _stage_directive_for(
     if stage == ClaimStage.SAFETY_TRIAGE.value:
         return (
             "Safety is not confirmed yet. "
-            "If you have NOT asked the safety question yet, ask warmly: "
-            "'I'm sorry to hear that. First, is anyone hurt or in immediate danger?' "
+            "If you have NOT asked the safety question yet, express genuine empathy and ask ONLY: "
+            "'I'm so sorry to hear that. First, is anyone hurt or in immediate danger?' "
             "If the caller ALREADY answered that safety question: "
             "- If their answer means nobody is hurt / everyone is okay (in ANY phrasing, e.g. 'No, everyone is good', 'Just a scratched bumper', 'All clear'), call confirm_caller_safe immediately. "
             "- If their answer implies ANYONE is hurt or in danger (including 'Yes' to 'is anyone hurt?'), call trigger_safety_escalation immediately. "
@@ -225,20 +256,21 @@ def _stage_directive_for(
         if state.get("otp_sent", False) and attempts == 0:
             return (
                 "A 6-digit SMS verification code was just texted to the caller's phone. "
-                "Warmly let them know you sent a verification code to their phone and ask them to read it back or enter it on their keypad (or share their 4-digit fallback PIN). "
-                "NEVER ask for a policy number or phone number, and do NOT disclose any policy or claim info."
+                "Warmly express relief if they just confirmed everyone is safe, let them know you texted a quick "
+                "verification code to their phone, and ask them to share that code (or their 4-digit fallback PIN). "
+                "Ask ONLY this verification question — NEVER ask for a policy number or phone number, and do NOT disclose any policy or claim info."
             )
         if not state.get("otp_sent", False) and attempts == 0:
             if twilio_verify_configured:
                 return (
                     "Caller is unverified. If they already gave a code or PIN, call verify_caller_code right away. "
-                    "Otherwise call send_verification_otp first, then ask for the texted code or their 4-digit fallback PIN. "
+                    "Otherwise call send_verification_otp first, then warmly ask for the texted code or their 4-digit fallback PIN. "
                     "NEVER ask for a policy number or phone number, and do NOT disclose any policy or claim info."
                 )
             return (
                 "Caller is unverified. If they already gave a PIN or code, call verify_caller_code right away. "
                 "SMS OTP is not enabled in this environment, so do NOT claim you sent a text message — "
-                "warmly ask them to say or enter their 4-digit fallback PIN on their keypad. "
+                "warmly acknowledge them and ask for their 4-digit fallback PIN (spoken or on their keypad). "
                 "NEVER ask for a policy number or phone number, and do NOT disclose any policy or claim info."
             )
         return (
@@ -251,60 +283,65 @@ def _stage_directive_for(
         return (
             f"The verified caller has an unfinished draft ({hint}). "
             "If they say resume or start fresh, call resolve_draft_decision immediately. "
-            "Otherwise offer to pick up right where they left off or start a fresh claim."
+            "Otherwise warmly offer to pick up right where they left off or start a fresh claim."
         )
     if stage == ClaimStage.CLAIM_STATUS_LOOKUP.value:
         return (
             "The verified caller wants to check an existing claim. Call get_claim_status if you haven't already, "
-            "share the claim number (digit by digit) and exact status from the tool result, and ask "
+            "share the claim number (digit by digit) and exact status from the tool result warmly, and ask "
             "'Is there anything else I can help you with today?'"
         )
     if stage == ClaimStage.VEHICLE_SELECTION.value:
         vehicles = state.get("available_vehicles") or []
         names = " or ".join(v["display_name"] for v in vehicles)
         return (
-            f"Ask which active vehicle on their policy was involved: {names}. "
+            f"Briefly thank them for verifying, then ask ONLY which vehicle on their policy was involved: {names}. "
+            "Do NOT ask about the accident date or details yet. "
             "If the caller already named one, call select_vehicle immediately."
         )
     if stage == ClaimStage.INCIDENT_INTAKE.value:
         missing = missing_incident_fields(state)
         next_field = missing[0] if missing else "any remaining detail"
+        field_guidance = _INCIDENT_FIELD_DIRECTIVES.get(
+            next_field,
+            f"Briefly acknowledge what they just shared, then ask ONLY about: {next_field}.",
+        )
         return (
-            f"Collect the missing accident details naturally, ONE question at a time. "
-            f"Next needed detail: {next_field}. "
-            "If the caller provided ANY details in this message, call record_incident_details right away. "
-            "If they ask a policy or deductible question, call get_policy_summary or search_policy_wording, answer concisely, then continue intake."
+            "If the caller provided ANY accident details in this message, call record_incident_details right away "
+            "(saving every detail they volunteered, including inferring incident_type from their description). "
+            "If they ask a policy or deductible question, call get_policy_summary or search_policy_wording, answer concisely, then continue step by step. "
+            f"STEP-BY-STEP QUESTION RULE: {field_guidance}"
         )
     if stage == ClaimStage.EVIDENCE_COLLECTION.value:
         return (
-            "All core incident facts are captured. Briefly invite the caller to text any damage photos via MMS "
-            "to this number, OR let them know they can skip photos for now. "
+            "All core incident facts are captured. Briefly thank them for sharing those details, then ask ONLY whether "
+            "they'd like to text any damage photos to this number now, or skip photos for now. "
             "If the caller says they don't have photos or wants to skip, call record_photo_decision(action='skip') immediately."
         )
     if stage == ClaimStage.DUPLICATE_CONFIRM.value:
         return (
             "A potential duplicate claim was found on this policy (see potential_duplicate_claims). "
-            "Share the existing claim number and status, and ask whether this is the same accident or a separate one. "
+            "Warmly share the existing claim number and status, and ask ONLY whether this is the same accident or a separate one. "
             "Call resolve_duplicate_claim once they answer."
         )
     if stage == ClaimStage.CONFIRMATION_READBACK.value:
         if not state.get("summary_read_back"):
             return (
-                "Read the verified_summary_to_read_back aloud clearly and concisely in natural spoken English, "
-                "then ask: 'Do you confirm I should submit this claim for adjuster review?' "
+                "Read the verified_summary_to_read_back aloud clearly and warmly in natural spoken English, "
+                "then ask: 'Does everything sound right, and would you like me to submit this claim for adjuster review?' "
                 "Do NOT call submit_claim yet — wait for their explicit answer after hearing the summary."
             )
         return (
             "You already read the claim summary back to the caller. "
             "If they gave a clear, unambiguous YES to submit, call submit_claim(caller_confirmed='explicit_yes') now. "
             "If they asked to change any detail, call record_incident_details to update it (which invalidates the old summary). "
-            "If their response was hesitant or unclear (like 'uh-huh, wait'), do NOT submit — ask for a clear yes or no."
+            "If their response was hesitant or unclear (like 'uh-huh, wait'), do NOT submit — gently ask for a clear yes or no."
         )
     if stage == ClaimStage.WRAP_UP.value:
         return (
-            "If you just submitted a claim or read claim status, clearly state the claim number (digit by digit) "
+            "If you just submitted a claim or read claim status, warmly state the claim number (digit by digit) "
             "and status, then ask: 'Is there anything else I can help you with today?' "
-            "If the caller already said no / all set / goodbye, say a warm brief goodbye (not a question) and end with [[END_CALL]]."
+            "If the caller already said no / all set / goodbye, give a warm brief goodbye (not a question) and end with [[END_CALL]]."
         )
     return "Respond warmly and concisely."
 
