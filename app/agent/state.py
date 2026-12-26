@@ -121,6 +121,10 @@ class ClaimAgentState(TypedDict, total=False):
     last_tool_results: list[dict[str, Any]]
     pending_tool_calls: list[dict[str, Any]]
     tool_round: int
+    turn_input_tokens: int
+    turn_cached_tokens: int
+    turn_output_tokens: int
+    turn_usage_exact: bool
 
 
 def initial_call_state(call_sid: str, caller_phone: str) -> ClaimAgentState:
@@ -182,6 +186,10 @@ def initial_call_state(call_sid: str, caller_phone: str) -> ClaimAgentState:
         last_tool_results=[],
         pending_tool_calls=[],
         tool_round=0,
+        turn_input_tokens=0,
+        turn_cached_tokens=0,
+        turn_output_tokens=0,
+        turn_usage_exact=False,
     )
 
 

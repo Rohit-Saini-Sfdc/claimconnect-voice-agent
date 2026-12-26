@@ -212,12 +212,26 @@
       cursor: pointer; font-weight: 700; font-size: 0.92rem; list-style: none;
       display: flex; justify-content: space-between; align-items: center;
     }
-    table.tel-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.78rem; }
+    .tel-kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px; margin: 10px 0 12px;
+    }
+    .tel-kpi {
+      background: #0d1429; border: 1px solid var(--border); border-radius: 9px;
+      padding: 9px 11px;
+    }
+    .tel-kpi-label { font-size: 0.69rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .tel-kpi-val { font-size: 1.05rem; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .tel-kpi-sub { font-size: 0.71rem; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+    table.tel-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.77rem; }
     table.tel-table th, table.tel-table td {
       text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border);
       font-variant-numeric: tabular-nums;
     }
-    table.tel-table th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 0.7rem; }
+    table.tel-table th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 0.69rem; }
+    table.tel-table tbody tr { cursor: pointer; }
+    table.tel-table tbody tr:hover { background: rgba(56, 189, 248, 0.07); }
+    table.tel-table tbody tr.selected { background: rgba(56, 189, 248, 0.13); }
 
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: #064e3b; color: #d1fae5;
@@ -568,37 +582,117 @@
       }
     }
 
+    let selectedTelemetrySid = null;
+    let latestTelemetryRows = [];
+
+    function fmtDuration(sec) {
+      const s = Math.max(0, Math.round(Number(sec || 0)));
+      const mins = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${mins}:${String(rem).padStart(2, '0')}`;
+    }
+
+    function fmtNum(n) {
+      return Number(n || 0).toLocaleString();
+    }
+
+    function renderTelemetry(rows) {
+      latestTelemetryRows = rows || [];
+      const box = document.getElementById('telemetry-body');
+      if (!latestTelemetryRows.length) {
+        box.innerHTML = '<div class="empty">No call telemetry recorded yet.</div>';
+        return;
+      }
+      const active = latestTelemetryRows.find(r => r.call_sid === selectedTelemetrySid) || latestTelemetryRows[0];
+      selectedTelemetrySid = active.call_sid;
+      const totalTok = Number(active.total_tokens ?? ((active.input_tokens || 0) + (active.output_tokens || 0)));
+      const cachedPct = Number(active.cached_pct ?? (active.input_tokens ? ((active.cached_tokens || 0) / active.input_tokens) * 100 : 0));
+
+      box.innerHTML = `
+        <div style="font-size:0.75rem;color:var(--muted);margin-bottom:4px;">
+          Selected Call: <strong style="color:var(--text)">${esc(active.caller_phone_masked)}</strong> · ${esc(active.model)}
+        </div>
+        <div class="tel-kpi-grid">
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">LLM Responses</div>
+            <div class="tel-kpi-val">${fmtNum(active.responses_completed)}</div>
+            <div class="tel-kpi-sub">${fmtNum(active.responses_completed)} completed · ${fmtNum(active.responses_interrupted)} interrupted</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Tool Calls</div>
+            <div class="tel-kpi-val">${fmtNum((active.tools_succeeded || 0) + (active.tools_failed || 0))}</div>
+            <div class="tel-kpi-sub">${fmtNum(active.tools_succeeded)} succeeded · ${fmtNum(active.tools_failed)} failed</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Call Duration</div>
+            <div class="tel-kpi-val">${fmtDuration(active.duration_sec)}</div>
+            <div class="tel-kpi-sub">avg TTFT ${fmtNum(Math.round(active.ttft_avg_ms || 0))}ms</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">New Claim Created</div>
+            <div class="tel-kpi-val" style="color:${active.claim_created ? 'var(--ok)' : 'var(--muted)'}">${active.claim_created ? 'Yes' : 'No'}</div>
+            <div class="tel-kpi-sub">${active.ended_at ? 'Call ended' : 'In progress'}</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Input Tokens</div>
+            <div class="tel-kpi-val">${fmtNum(active.input_tokens)}</div>
+            <div class="tel-kpi-sub">text (Twilio STT → LLM)</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Cached Input</div>
+            <div class="tel-kpi-val">${fmtNum(active.cached_tokens)}</div>
+            <div class="tel-kpi-sub">${cachedPct.toFixed(1)}% of input</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Output Tokens</div>
+            <div class="tel-kpi-val">${fmtNum(active.output_tokens)}</div>
+            <div class="tel-kpi-sub">LLM → Twilio TTS</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Total Tokens</div>
+            <div class="tel-kpi-val">${fmtNum(totalTok)}</div>
+            <div class="tel-kpi-sub">Est. cost $${Number(active.estimated_cost_usd || 0).toFixed(5)}</div>
+          </div>
+        </div>
+        <table class="tel-table">
+          <thead>
+            <tr>
+              <th>Caller</th><th>Model</th><th>Duration</th><th>Avg TTFT</th><th>Turns / Int.</th><th>Tools</th><th>Claim</th><th>In / Cached / Out (Total)</th><th>Est. Cost</th><th>Trace</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${latestTelemetryRows.map(t => {
+              const tot = Number(t.total_tokens ?? ((t.input_tokens || 0) + (t.output_tokens || 0)));
+              const cp = Number(t.cached_pct ?? (t.input_tokens ? ((t.cached_tokens || 0) / t.input_tokens) * 100 : 0));
+              const sel = t.call_sid === selectedTelemetrySid ? 'selected' : '';
+              return `
+              <tr class="${sel}" onclick="selectTelemetryCall('${esc(t.call_sid)}')">
+                <td>${esc(t.caller_phone_masked)}</td>
+                <td>${esc(t.model)}</td>
+                <td>${fmtDuration(t.duration_sec)}</td>
+                <td>${fmtNum(Math.round(t.ttft_avg_ms || 0))}ms</td>
+                <td>${fmtNum(t.responses_completed)} / ${fmtNum(t.responses_interrupted)}</td>
+                <td>${fmtNum(t.tools_succeeded)} / ${fmtNum(t.tools_failed)}</td>
+                <td>${t.claim_created ? '<span style="color:var(--ok);font-weight:700">Yes</span>' : 'No'}</td>
+                <td>${fmtNum(t.input_tokens)} / ${cp.toFixed(0)}% / ${fmtNum(t.output_tokens)} (${fmtNum(tot)})</td>
+                <td>$${Number(t.estimated_cost_usd || 0).toFixed(5)}</td>
+                <td>${t.langsmith_run_url ? `<a href="${esc(t.langsmith_run_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--accent)">LangSmith ↗</a>` : '<span style="color:var(--muted)">Local</span>'}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`;
+    }
+
+    function selectTelemetryCall(callSid) {
+      selectedTelemetrySid = callSid;
+      renderTelemetry(latestTelemetryRows);
+    }
+
     async function loadTelemetry() {
       const resp = await fetch('/api/telemetry');
       if (!resp.ok) return;
       const { telemetry } = await resp.json();
-      const box = document.getElementById('telemetry-body');
-      if (!telemetry || !telemetry.length) {
-        box.innerHTML = '<div class="empty">No call telemetry recorded yet.</div>';
-        return;
-      }
-      box.innerHTML = `
-        <table class="tel-table">
-          <thead>
-            <tr>
-              <th>Caller</th><th>Model</th><th>Duration</th><th>Avg TTFT</th><th>Turns / Int.</th><th>Tools Ok/Err</th><th>Tokens (In/Out)</th><th>Est. Cost</th><th>Trace</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${telemetry.map(t => `
-              <tr>
-                <td>${esc(t.caller_phone_masked)}</td>
-                <td>${esc(t.model)}</td>
-                <td>${esc(t.duration_sec)}s</td>
-                <td>${esc(t.ttft_avg_ms)}ms</td>
-                <td>${esc(t.responses_completed)} / ${esc(t.responses_interrupted)}</td>
-                <td>${esc(t.tools_succeeded)} / ${esc(t.tools_failed)}</td>
-                <td>${esc(t.input_tokens)} / ${esc(t.output_tokens)}</td>
-                <td>$${Number(t.estimated_cost_usd || 0).toFixed(5)}</td>
-                <td>${t.langsmith_run_url ? `<a href="${esc(t.langsmith_run_url)}" target="_blank" rel="noopener" style="color:var(--accent)">LangSmith ↗</a>` : '<span style="color:var(--muted)">Local</span>'}</td>
-              </tr>`).join('')}
-          </tbody>
-        </table>`;
+      renderTelemetry(telemetry || []);
     }
 
     async function refreshAll() {

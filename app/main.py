@@ -565,12 +565,18 @@ async def conversation_relay_ws(ws: WebSocket):
                 trace_url = build_langsmith_trace_url(settings, turn_run_id)
                 if trace_url:
                     metrics.langsmith_run_url = trace_url
+                if call_state.get("submitted_claim_number"):
+                    metrics.claim_created = True
                 input_chars = sum(len(m.get("content", "")) for m in (call_state.get("history") or []))
+                exact_usage = bool(call_state.get("turn_usage_exact"))
                 metrics.record_turn(
                     ttft_ms=first_token_ms or total_ms,
                     input_chars=input_chars,
                     output_text=full_reply,
                     tool_results=new_tool_results,
+                    input_tokens=int(call_state.get("turn_input_tokens", 0)) if exact_usage else None,
+                    cached_tokens=int(call_state.get("turn_cached_tokens", 0)) if exact_usage else None,
+                    output_tokens=int(call_state.get("turn_output_tokens", 0)) if exact_usage else None,
                 )
                 await metrics.persist(db, ended=False)
                 event_bus.publish("telemetry_updated", metrics.to_dict(ended=False))

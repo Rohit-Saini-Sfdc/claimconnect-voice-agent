@@ -33,7 +33,7 @@ from typing import Any
 from sqlalchemy import desc, select
 
 from app.db.database import Database
-from app.db.models import CallTelemetry
+from app.db.models import CallTelemetry, Claim
 from app.db.seed import mask_phone
 
 # Approximate per-1M token pricing (USD) for dashboard cost estimation (not a billing statement).
@@ -136,6 +136,7 @@ class CallMetricsTracker:
     input_tokens: int = 0
     cached_tokens: int = 0
     output_tokens: int = 0
+    claim_created: bool = False
     langsmith_run_url: str | None = None
 
     def record_turn(
@@ -145,12 +146,20 @@ class CallMetricsTracker:
         input_chars: int,
         output_text: str,
         tool_results: list[dict[str, Any]],
+        input_tokens: int | None = None,
+        cached_tokens: int | None = None,
+        output_tokens: int | None = None,
     ) -> None:
         self.responses_completed += 1
         if ttft_ms > 0:
             self.ttft_samples_ms.append(ttft_ms)
-        self.input_tokens += max(1, input_chars // 4)
-        self.output_tokens += estimate_tokens_from_text(output_text)
+        if input_tokens is not None and output_tokens is not None:
+            self.input_tokens += max(0, int(input_tokens))
+            self.cached_tokens += max(0, int(cached_tokens or 0))
+            self.output_tokens += max(0, int(output_tokens))
+        else:
+            self.input_tokens += max(1, input_chars // 4)
+            self.output_tokens += estimate_tokens_from_text(output_text)
         for r in tool_results:
             res = r.get("result") or {}
             if res.get("ok") is False:
@@ -177,6 +186,16 @@ class CallMetricsTracker:
             self.model, self.input_tokens, self.cached_tokens, self.output_tokens
         )
 
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+    @property
+    def cached_pct(self) -> float:
+        if self.input_tokens <= 0:
+            return 0.0
+        return round((self.cached_tokens / self.input_tokens) * 100.0, 1)
+
     def to_dict(self, ended: bool = False) -> dict[str, Any]:
         return {
             "call_sid": self.call_sid,
@@ -194,7 +213,10 @@ class CallMetricsTracker:
             "tools_failed": self.tools_failed,
             "input_tokens": self.input_tokens,
             "cached_tokens": self.cached_tokens,
+            "cached_pct": self.cached_pct,
             "output_tokens": self.output_tokens,
+            "total_tokens": self.total_tokens,
+            "claim_created": self.claim_created,
             "estimated_cost_usd": self.estimated_cost_usd,
             "langsmith_run_url": self.langsmith_run_url,
         }
@@ -239,6 +261,18 @@ async def list_recent_telemetry(db: Database, limit: int = 20) -> list[dict[str,
                 select(CallTelemetry).order_by(desc(CallTelemetry.started_at)).limit(limit)
             )
         ).scalars().all()
+        call_sids = [r.call_sid for r in rows]
+        submitted_sids: set[str] = set()
+        if call_sids:
+            claim_rows = (
+                await sess.execute(
+                    select(Claim.call_sid).where(
+                        Claim.call_sid.in_(call_sids),
+                        Claim.claim_number.is_not(None),
+                    )
+                )
+            ).scalars().all()
+            submitted_sids = set(claim_rows)
     return [
         {
             "call_sid": r.call_sid,
@@ -255,7 +289,12 @@ async def list_recent_telemetry(db: Database, limit: int = 20) -> list[dict[str,
             "tools_failed": r.tools_failed,
             "input_tokens": r.input_tokens,
             "cached_tokens": r.cached_tokens,
+            "cached_pct": round((r.cached_tokens / r.input_tokens) * 100.0, 1)
+            if (r.input_tokens or 0) > 0
+            else 0.0,
             "output_tokens": r.output_tokens,
+            "total_tokens": (r.input_tokens or 0) + (r.output_tokens or 0),
+            "claim_created": r.call_sid in submitted_sids,
             "estimated_cost_usd": r.estimated_cost_usd,
             "langsmith_run_url": r.langsmith_run_url,
         }

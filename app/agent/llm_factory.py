@@ -40,11 +40,14 @@ class ToolSpec:
 
 @dataclass(frozen=True)
 class TurnEvent:
-    kind: Literal["text", "tool_call"]
+    kind: Literal["text", "tool_call", "usage"]
     text: str = ""
     tool_name: str = ""
     tool_args: dict[str, Any] = field(default_factory=dict)
     tool_call_id: str = ""
+    input_tokens: int = 0
+    cached_tokens: int = 0
+    output_tokens: int = 0
 
 
 class VoiceLLMClient(Protocol):
@@ -146,7 +149,11 @@ class GeminiVoiceClient:
             contents=contents,
             config=types.GenerateContentConfig(**config_kwargs),
         )
+        last_usage: Any = None
         async for chunk in stream:
+            um = getattr(chunk, "usage_metadata", None)
+            if um is not None:
+                last_usage = um
             fcs = getattr(chunk, "function_calls", None)
             if fcs and tools:
                 for idx, fc in enumerate(fcs):
@@ -160,6 +167,20 @@ class GeminiVoiceClient:
                 text = getattr(chunk, "text", None)
                 if text:
                     yield TurnEvent(kind="text", text=text)
+
+        if last_usage is not None:
+            in_tok = int(getattr(last_usage, "prompt_token_count", None) or 0)
+            cached_tok = int(getattr(last_usage, "cached_content_token_count", None) or 0)
+            cand_tok = int(getattr(last_usage, "candidates_token_count", None) or 0)
+            thought_tok = int(getattr(last_usage, "thoughts_token_count", None) or 0)
+            out_tok = cand_tok + thought_tok
+            if in_tok > 0 or out_tok > 0:
+                yield TurnEvent(
+                    kind="usage",
+                    input_tokens=in_tok,
+                    cached_tokens=cached_tok,
+                    output_tokens=out_tok,
+                )
 
     async def stream_reply(
         self,
@@ -197,6 +218,7 @@ class OpenAIVoiceClient:
             "model": self.model,
             "messages": payload,
             "stream": True,
+            "stream_options": {"include_usage": True},
             "temperature": 0.35 if tools else 0.4,
             "max_tokens": 220,
         }
@@ -214,7 +236,10 @@ class OpenAIVoiceClient:
             ]
         stream = await self._client.chat.completions.create(**kwargs)
         pending_calls: dict[int, dict[str, str]] = {}
+        last_usage: Any = None
         async for event in stream:
+            if getattr(event, "usage", None) is not None:
+                last_usage = event.usage
             if not event.choices:
                 continue
             delta = event.choices[0].delta
@@ -244,6 +269,19 @@ class OpenAIVoiceClient:
                 tool_args=parsed_args,
                 tool_call_id=call["id"] or f"oa-{idx}",
             )
+
+        if last_usage is not None:
+            in_tok = int(getattr(last_usage, "prompt_tokens", None) or 0)
+            details = getattr(last_usage, "prompt_tokens_details", None)
+            cached_tok = int(getattr(details, "cached_tokens", None) or 0) if details else 0
+            out_tok = int(getattr(last_usage, "completion_tokens", None) or 0)
+            if in_tok > 0 or out_tok > 0:
+                yield TurnEvent(
+                    kind="usage",
+                    input_tokens=in_tok,
+                    cached_tokens=cached_tok,
+                    output_tokens=out_tok,
+                )
 
     async def stream_reply(
         self,
@@ -303,6 +341,18 @@ class AnthropicVoiceClient:
                         tool_name=str(getattr(block, "name", "")),
                         tool_args=dict(getattr(block, "input", None) or {}),
                         tool_call_id=str(getattr(block, "id", "")),
+                    )
+            usage = getattr(final_msg, "usage", None)
+            if usage is not None:
+                in_tok = int(getattr(usage, "input_tokens", None) or 0)
+                cached_tok = int(getattr(usage, "cache_read_input_tokens", None) or 0)
+                out_tok = int(getattr(usage, "output_tokens", None) or 0)
+                if in_tok > 0 or out_tok > 0:
+                    yield TurnEvent(
+                        kind="usage",
+                        input_tokens=in_tok,
+                        cached_tokens=cached_tok,
+                        output_tokens=out_tok,
                     )
 
     async def stream_reply(

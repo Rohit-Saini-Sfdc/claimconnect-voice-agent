@@ -438,3 +438,81 @@ def test_best_effort_sms_receipt_handles_twilio_30034_without_crashing(tmp_path:
             )
         )
     assert res.status == "skipped_carrier_restriction"
+
+
+def test_exact_usage_metadata_accumulates_across_tool_rounds_and_telemetry(tmp_path: Path):
+    """DR-07: Provider usage_metadata events sum across tool + spoken rounds and feed CallMetricsTracker."""
+    from app.agent.graph import ClaimWorkflowOrchestrator
+    from app.services.telemetry_service import CallMetricsTracker, list_recent_telemetry
+
+    async def _run():
+        settings = _settings(tmp_path)
+        db = Database(settings.database_url)
+        await db.init_db()
+        try:
+            async with db.session() as sess:
+                await seed_baseline_data(sess)
+
+            # Simulate a 2-pass turn: Pass 1 calls verify_caller_code (with usage), Pass 2 speaks (with usage)
+            llm = ScriptedLLM(
+                [
+                    [
+                        TurnEvent(kind="tool_call", tool_name="verify_caller_code", tool_args={"code": "2468"}),
+                        TurnEvent(kind="usage", input_tokens=1200, cached_tokens=900, output_tokens=35),
+                    ],
+                    [
+                        TurnEvent(kind="text", text="Thanks for verifying! Which vehicle was involved?"),
+                        TurnEvent(kind="usage", input_tokens=1400, cached_tokens=1100, output_tokens=20),
+                    ],
+                ]
+            )
+            orch = ClaimWorkflowOrchestrator(db=db, settings=settings, llm=llm)
+            st = initial_call_state("CA-USAGE-1", "+15551119999")
+            st["intent"] = "new_claim"
+            st["safety_status"] = "safe"
+            st["stage"] = ClaimStage.IDENTITY_VERIFICATION.value
+
+            st = await orch.run_turn(st, "My PIN is 2468.")
+            assert st["turn_usage_exact"] is True
+            assert st["turn_input_tokens"] == 2600
+            assert st["turn_cached_tokens"] == 2000
+            assert st["turn_output_tokens"] == 55
+
+            tracker = CallMetricsTracker(
+                call_sid="CA-USAGE-1",
+                caller_phone="+15551119999",
+                provider="gemini",
+                model="gemini-3.1-flash-lite",
+            )
+            tracker.record_turn(
+                ttft_ms=420.0,
+                input_chars=40,
+                output_text=st["reply_text"],
+                tool_results=[{"tool": "verify_caller_code", "result": {"ok": True}}],
+                input_tokens=st["turn_input_tokens"],
+                cached_tokens=st["turn_cached_tokens"],
+                output_tokens=st["turn_output_tokens"],
+            )
+            await tracker.persist(db, ended=True)
+
+            snap = tracker.to_dict(ended=True)
+            assert snap["input_tokens"] == 2600
+            assert snap["cached_tokens"] == 2000
+            assert snap["cached_pct"] == 76.9
+            assert snap["output_tokens"] == 55
+            assert snap["total_tokens"] == 2655
+            assert snap["claim_created"] is False
+
+            rows = await list_recent_telemetry(db, limit=5)
+            row = next(r for r in rows if r["call_sid"] == "CA-USAGE-1")
+            assert row["input_tokens"] == 2600
+            assert row["cached_tokens"] == 2000
+            assert row["cached_pct"] == 76.9
+            assert row["output_tokens"] == 55
+            assert row["total_tokens"] == 2655
+            assert row["claim_created"] is False
+        finally:
+            await db.dispose()
+
+    asyncio.run(_run())
+

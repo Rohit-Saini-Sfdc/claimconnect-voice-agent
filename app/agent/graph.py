@@ -684,8 +684,17 @@ class ClaimWorkflowOrchestrator:
         allowed_pass_names = {t.name for t in tools}
         tool_calls: list[dict[str, Any]] = []
         spoken_parts: list[str] = []
+        turn_in = int(state.get("turn_input_tokens", 0))
+        turn_cached = int(state.get("turn_cached_tokens", 0))
+        turn_out = int(state.get("turn_output_tokens", 0))
+        usage_exact = bool(state.get("turn_usage_exact", False))
         for ev in events:
-            if ev.kind == "tool_call" and ev.tool_name:
+            if ev.kind == "usage":
+                turn_in += ev.input_tokens
+                turn_cached += ev.cached_tokens
+                turn_out += ev.output_tokens
+                usage_exact = True
+            elif ev.kind == "tool_call" and ev.tool_name:
                 if ev.tool_name in allowed_pass_names:
                     tool_calls.append(
                         {
@@ -703,8 +712,15 @@ class ClaimWorkflowOrchestrator:
             elif ev.kind == "text" and ev.text:
                 spoken_parts.append(ev.text)
 
+        usage_updates: dict[str, Any] = {
+            "turn_input_tokens": turn_in,
+            "turn_cached_tokens": turn_cached,
+            "turn_output_tokens": turn_out,
+            "turn_usage_exact": usage_exact,
+        }
         if tool_calls:
             return {
+                **usage_updates,
                 "pending_tool_calls": tool_calls,
                 "reply_text": "",
             }
@@ -718,6 +734,7 @@ class ClaimWorkflowOrchestrator:
                 "Please double-check your text message and read the code again, or enter your 4-digit fallback PIN."
             )
         updates: dict[str, Any] = {
+            **usage_updates,
             "pending_tool_calls": [],
             "reply_text": reply_text,
         }
@@ -938,6 +955,10 @@ class ClaimWorkflowOrchestrator:
         turn_input["history"] = hist
         turn_input["pending_tool_calls"] = []
         turn_input["turn_tools_executed"] = []
+        turn_input["turn_input_tokens"] = 0
+        turn_input["turn_cached_tokens"] = 0
+        turn_input["turn_output_tokens"] = 0
+        turn_input["turn_usage_exact"] = False
 
         effective_run_id = run_id or uuid.uuid4()
         run_config = build_langsmith_run_config(
