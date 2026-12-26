@@ -4,8 +4,8 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `03-TECH-DESIGN` |
-| **Version** | `1.4 (Milestones 1–4 Complete; Ready for Local QA & Railway Deploy)` |
-| **Date** | `2026-12-25` |
+| **Version** | `1.5 (Sequential 1-Question Intake, Live QA Hardening & Exact Usage Telemetry)` |
+| **Date** | `2026-12-26` |
 | **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4) & [02-SPECS.md](./02-SPECS.md) (v1.3) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
 | **Status** | Active Reference *(Code, 19-case Evals, LangSmith, Dockerfile & railway.toml complete; live Railway deploy deferred until near submission)* |
@@ -380,6 +380,43 @@ stateDiagram-v2
     NOT_AUTHORIZED_CALLBACK --> [*]
     WRAP_UP --> [*]: Goodbye or 10s silence
 ```
+
+### 4.3 Sequential Step-by-Step Questionnaire & Single-Field Prompt Isolation (`INCIDENT_INTAKE` -> `CLAIM_SUBMIT`)
+
+To guarantee Sarah behaves like a warm, human claims specialist asking **strictly one question per turn** (never bundling *"when and where did it happen, and what happened?"*), `app/agent/prompts.py`, `app/agent/graph.py`, `app/agent/state.py`, and `app/agent/tool_registry.py` enforce **single-field prompt isolation** inside `INCIDENT_INTAKE` and across the full claim lifecycle:
+
+```mermaid
+flowchart TD
+    S0["1. GREETING_AND_INTENT\nNew accident vs. existing claim"] --> S1["2. SAFETY_TRIAGE (GR-01)\nRegex Layer 1 + confirm_caller_safe / trigger_safety_escalation"]
+    S1 -->|"Injury / Danger"| ESC["SAFETY_ESCALATION\nAdvise 911 + callback + hang up"]
+    S1 -->|"Everyone safe (auto-sends Twilio Verify SMS OTP)"| S2["3. IDENTITY_VERIFICATION (GR-02)\n6-digit SMS OTP or 4-digit PIN (strict 1 attempt/turn, max 3)"]
+    S2 -->|"Verified"| S3["4. POLICY_LOAD & VEHICLE_SELECTION\nAuto-provision demo policy + pick active vehicle"]
+
+    subgraph Intake["5. INCIDENT_INTAKE (Single-Field Prompt Isolation — 1 Question Per Turn)"]
+        direction TD
+        Q1["5a. incident_date\nNatural date: today, yesterday, Dec 23"] --> Q2["5b. incident_time\nApproximate time or 'unknown'"]
+        Q2 --> Q3["5c. location\nStreet, intersection, or parking lot"]
+        Q3 --> Q4["5d. description\nWhat happened (auto-infers incident_type in Python)"]
+        Q4 --> Q5["5e. other_driver_involved\nWhether another vehicle/driver was involved"]
+        Q5 --> Q6["5f. vehicle_drivable\nWhether the insured vehicle is safe to drive"]
+    end
+
+    S3 --> Q1
+    Q6 --> S6["6. EVIDENCE_COLLECTION\nInvite mid-call MMS photo (GR-03 Vision) or skip"]
+    S6 --> S7["7. DUPLICATE_CHECK (FR-14)\nCheck existing claims (+-1d, same vehicle/location)"]
+    S7 -->|"No match or separate"| S8["8. CONFIRMATION_READBACK (GR-04)\nServer SHA-256 digest + full summary readback aloud"]
+    S8 -->|"Caller edits any detail"| Q1
+    S8 -->|"Unambiguous explicit YES"| S9["9. CLAIM_SUBMIT\nValidate & consume SHA-256 digest -> allocate CLM-XXXX"]
+    S9 --> S10["10. WRAP_UP\nRead CLM-XXXX digit by digit -> 'Anything else?' -> warm goodbye + END_CALL"]
+```
+
+- **Why Sarah never bundles multiple questions:**
+  1. `prompts.py :: build_stage_system_prompt()` **hides** the full list of unasked fields and injects ONLY `next_question_to_ask: <single field>` + `today: <Weekday, YYYY-MM-DD>`.
+  2. `graph.py :: _INCIDENT_FIELD_DIRECTIVES` maps each field to a warm acknowledgment + single-topic directive with explicit negative bounds (e.g., *"Do NOT ask about time, location, or anything else yet"*).
+  3. `tool_registry.py :: _tool_record_incident_details()` returns only `next_field_to_ask` + `remaining_fields_count` (never the full unasked list) and **auto-infers `incident_type`** from `description` via `normalize_incident_type()` so Sarah never asks an awkward form-style *"what type of incident was it?"* question.
+  4. **Caller volunteers multiple facts freely:** If the caller says *"Today at 3 PM on Main Street someone rear-ended me"*, `record_incident_details()` saves all volunteered fields in one call and skips straight to the next missing single field.
+  5. **Zero pre-tool filler:** `_run_hedged_turn()` suppresses TTS whenever Pass 1 emits a tool call (`can_stream_live = first_ev.kind == "text"`), so Sarah executes tools silently and speaks once naturally on Pass 2.
+  6. **Exact provider token usage (`DR-07`):** `llm_factory.py` emits `TurnEvent(kind="usage")` from Gemini `usage_metadata` (`prompt_token_count`, `cached_content_token_count`, `candidates_token_count + thoughts_token_count`), summed across Pass 1 + Pass 2 in `graph.py` and rendered as interactive KPI cards in `dashboard.html`.
 
 ### How Each Guardrail Is Enforced in Code (Zero Prompt-Only Trust)
 | Guardrail | Deterministic Code Enforcement Boundary |

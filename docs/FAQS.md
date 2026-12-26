@@ -643,3 +643,35 @@ sequenceDiagram
 | **Lapsed Policy (`FR-16`)** | `tool_registry.py :: _tool_record_incident_details()` → `policy_service.py :: evaluate_policy_in_force()` → `claim_service.py :: submit_verified_claim()` | Compares `incident_date` against `Policy.status`, `effective_date`, `expiration_date`, and `Vehicle.coverage_end_date`. If outside active range, sets `policy_in_force=False` and submits `Claim(status="coverage_review")`. | Sarah submits claim for adjuster date review without approving or denying coverage (`GR-03`). |
 | **Duplicate Accident (`FR-14`)** | `graph.py :: _guardrail_router()` (`DUPLICATE_CHECK`) → `claim_service.py :: find_potential_duplicates()` → `_tool_resolve_duplicate_claim()` | Matches non-draft claims on same `policy_id`, `vehicle_id`, `incident_date` (±1 day), and normalized location/type. Routes to `DUPLICATE_CONFIRM` before `CONFIRMATION_READBACK`. | Surfaces existing `CLM-XXXX`; if caller confirms `"same_incident"`, skips submission and routes to `WRAP_UP` (zero silent duplicates). |
 | **Grounded Policy Q&A (`GR-05`)** | `tool_registry.py :: _tool_get_policy_summary()` (SQL) & `_tool_search_policy_wording()` → `rag_service.py :: PolicyRAGService.search_policy_wording()` | Structured coverages/limits come straight from SQL (`policy_coverages`). Unstructured clauses batch-embed via `gemini-embedding-001`, filter `policy_id == verified OR NULL`, and enforce cosine `>= 0.72` (below floor returns `NO_MATCHING_CLAUSE`). Logs `GR-05` audit row. | Quotes exact `$500` deductible accurately; for unlisted questions (*"track racing"*), says *"not on file — your adjuster will confirm"* and seamlessly returns to intake. |
+
+---
+
+#### Q36: Technical Trace — Strict One-Question-At-A-Time Sequential Questionnaire, Summary Confirmation (`GR-04`), & Exact `usage_metadata` Telemetry
+
+```mermaid
+flowchart TD
+    A["GREETING_AND_INTENT\nNew accident vs. existing claim"] --> B["SAFETY_TRIAGE (GR-01)\nRegex Layer 1 + confirm_caller_safe / trigger_safety_escalation"]
+    B -->|"Safe -> auto-sends Twilio Verify OTP"| C["IDENTITY_VERIFICATION (GR-02)\nSMS OTP or PIN (strict 1 try/turn, max 3)"]
+    C -->|"Verified"| D["VEHICLE_SELECTION (FR-15)\nPick active insured vehicle"]
+    D --> E1["Intake Step 1: incident_date\n(Natural spoken date)"]
+    E1 --> E2["Intake Step 2: incident_time\n(Approx time or 'unknown')"]
+    E2 --> E3["Intake Step 3: location\n(Street / intersection / lot)"]
+    E3 --> E4["Intake Step 4: description\n(Auto-infers incident_type in Python)"]
+    E4 --> E5["Intake Step 5: other_driver_involved\n(Yes / No)"]
+    E5 --> E6["Intake Step 6: vehicle_drivable\n(Safe to drive?)"]
+    E6 --> F["EVIDENCE_COLLECTION\nMid-call MMS damage photo or skip"]
+    F --> G["DUPLICATE_CHECK (FR-14)\nSame policy/vehicle +-1d match?"]
+    G --> H["CONFIRMATION_READBACK (GR-04)\nServer SHA-256 digest + full spoken summary"]
+    H -->|"Caller edits any detail"| E1
+    H -->|"Explicit YES"| I["CLAIM_SUBMIT -> WRAP_UP\nAllocate CLM-XXXX + 'Anything else?' + warm goodbye"]
+```
+
+| Step / Mechanism | Component (`file :: method`) | How It Works Technically | Caller & Dashboard Outcome |
+| --- | --- | --- | --- |
+| **1. Single-Field Prompt Isolation** | `app/agent/state.py :: missing_incident_fields()` + `app/agent/prompts.py :: build_stage_system_prompt()` | Computes ordered missing fields (`incident_date` → `incident_time` → `location` → `description` → `incident_type` → `other_driver_involved` → `vehicle_drivable`) and injects **ONLY** `next_question_to_ask: missing[0]` (hiding all later fields) plus `today: <Weekday, YYYY-MM-DD>`. | Gemini literally cannot see upcoming questions and accidentally bundle *"when and where did it happen?"*. |
+| **2. Per-Field Warm Directives** | `app/agent/graph.py :: _INCIDENT_FIELD_DIRECTIVES` + `_stage_directive_for()` | Maps each field to a warm human acknowledgment + single-topic question rule with explicit negative bounds (e.g., *"Do NOT ask about time, location, or anything else yet"*). | Sarah sounds empathetic and strictly step-by-step instead of form-like or curt. |
+| **3. Natural Story Auto-Inference** | `app/agent/tool_registry.py :: _tool_record_incident_details()` + `claim_service.py :: normalize_incident_type()` | When the caller explains what happened (`description`), automatically infers `incident_type` if unset, saves any multi-field details the caller volunteered, and returns ONLY `next_field_to_ask` + `remaining_fields_count` (not the full remaining array). | Sarah skips awkward dropdown questions (*"What type of incident was this?"*) and never re-asks details already volunteered. |
+| **4. Silent Tool Execution** | `app/agent/graph.py :: _run_hedged_turn()` + `_agent_node()` | Sets `can_stream_live = on_token is not None and first_ev.kind == "text"`, suppressing TTS during Pass 1 tool calls; speaks cleanly once on Pass 2 (`tools=[]`). | Zero robotic pre-tool filler (*"I'll mark that and move us to the next step"*). |
+| **5. Mandatory Summary & `GR-04` Buy-In** | `app/agent/graph.py :: _guardrail_router()` + `tool_registry.py :: prepare_server_summary_digest()` + `_tool_submit_claim()` | On entering `CONFIRMATION_READBACK`, hashes verified DB facts into a single-use 5-minute SHA-256 digest (`confirmation_digests`). Blocks `submit_claim` until `summary_read_back=True` AND `caller_confirmed="explicit_yes"`. Any field/photo edit invalidates the digest and forces a fresh readback. | Caller always hears the complete summary and explicitly confirms before `CLM-XXXX` is created. |
+| **6. Exact `usage_metadata` KPI Telemetry** | `app/agent/llm_factory.py :: stream_turn()` + `graph.py :: _agent_node()` + `telemetry_service.py :: CallMetricsTracker` + `dashboard.html` | Captures exact `prompt_token_count`, `cached_content_token_count`, and `candidates_token_count + thoughts_token_count` as `TurnEvent(kind="usage")`, sums across Pass 1 + Pass 2 per turn, computes `cached_pct`, `total_tokens`, and `claim_created`, and renders interactive per-call KPI cards in the Dashboard. | Live Adjuster Dashboard shows accurate per-call responses, tools, `m:ss` duration, TTFT, claim outcome, input/cached/output/total tokens, USD cost, and `LangSmith ↗` trace links. |
+
