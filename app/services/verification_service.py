@@ -55,17 +55,38 @@ SPOKEN_DIGITS: dict[str, str] = {
 }
 
 
+AMBIGUOUS_DIGIT_WORDS = frozenset({"oh", "o", "to", "too", "for", "ate"})
+
+
 def extract_digits(raw: str) -> str:
-    """Convert spoken digit words or formatted keypad strings into pure digits."""
+    """Convert spoken digit words or formatted keypad strings into pure digits.
+
+    Protects numeric codes from English filler homophones like 'oh', 'to', 'for', 'ate'
+    (e.g. 'Oh, my code for verification is 2468' -> '2468', not '042468').
+    """
     text = (raw or "").strip().lower()
     if not text:
         return ""
+
+    # Fast path: if numeric digits already form a full 4..8 digit code (e.g. "2468" or "2-4-6-8"),
+    # extract numeric digits directly so surrounding English words never corrupt the code.
+    numeric_only = "".join(re.findall(r"\d+", text))
+    if 4 <= len(numeric_only) <= 8:
+        return numeric_only
+
     tokens = re.findall(r"[a-z]+|\d+", text)
+    is_digit_tok = [tok.isdigit() or tok in SPOKEN_DIGITS for tok in tokens]
     out: list[str] = []
-    for tok in tokens:
+    for idx, tok in enumerate(tokens):
         if tok.isdigit():
             out.append(tok)
         elif tok in SPOKEN_DIGITS:
+            if tok in AMBIGUOUS_DIGIT_WORDS:
+                # Only treat 'oh'/'to'/'for'/'ate' as a spoken digit when adjacent to another digit token
+                prev_ok = idx > 0 and is_digit_tok[idx - 1]
+                next_ok = idx + 1 < len(tokens) and is_digit_tok[idx + 1]
+                if not (prev_ok or next_ok):
+                    continue
             out.append(SPOKEN_DIGITS[tok])
     return "".join(out)
 

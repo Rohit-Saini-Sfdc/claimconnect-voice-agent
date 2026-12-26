@@ -59,36 +59,47 @@ _token_callback_var: ContextVar[Callable[[str], Awaitable[None]] | None] = Conte
 
 MAX_TOOL_ROUNDS_PER_TURN = 3
 
-# GR-01 deterministic safety/emergency signals
+# GR-01 deterministic safety/emergency signals (context-aware to prevent false positives on car parts & landmarks)
 INJURY_POSITIVE_RE = re.compile(
     r"\b("
     r"hurt|hurts|hurting|injured|injury|injuries|bleeding|bleed|blood|"
-    r"chest pain|neck pain|back pain|headache|dizzy|concussion|broken|fracture|"
-    r"unconscious|passed out|ambulance|paramedic|hospital|emergency|911|"
-    r"trapped|pinned|fire|smoke|flames|in pain|immediate danger|not safe|"
-    r"airbag hit|whiplash"
+    r"chest pain|neck pain|back pain|headache|dizzy|dizziness|concussion|"
+    r"fracture|fractured|"
+    r"broken\s+(?:arm|leg|bone|bones|rib|ribs|nose|wrist|ankle|neck|back|finger|fingers|collarbone|jaw|hip|shoulder|foot|hand)|"
+    r"unconscious|passed out|not breathing|trouble breathing|can'?t breathe|"
+    r"ambulance|paramedic|paramedics|"
+    r"(?:going to|headed to|rushed to|taken to|need|at|in)\s+(?:the\s+)?(?:hospital(?!\s+(?:parking|lot|garage|drive|road|rd|st|street|ave|way|blvd|entrance|exit))|er|emergency room)|"
+    r"medical emergency|it'?s an emergency|emergency help|"
+    r"(?:call|dial|need)\s+9\s?-?1\s?-?1|"
+    r"trapped|pinned|"
+    r"(?:on\s+fire|caught\s+fire|car\s+fire|engine\s+fire|vehicle\s+fire|fire)"
+    r"(?!\s+(?:hydrant|station|house|truck|lane|exit|department|dept|road|rd|st|street|ave|avenue|blvd))|"
+    r"smoke(?!d)|flames|fuel\s+leak|gas\s+leak|"
+    r"in pain|immediate danger|not safe|airbag hit|whiplash"
     r")\b",
     re.IGNORECASE,
 )
 
 INJURY_NEGATION_RE = re.compile(
     r"\b("
-    r"no one|nobody|none|not hurt|not injured|no injuries|no injury|no pain|"
-    r"no danger|not in danger|everyone is safe|everyone's safe|everyone is fine|everyone's fine|"
-    r"everyone is good|everyone's good|everyone is okay|everyone's okay|we are safe|"
-    r"we're safe|we are okay|we're okay|we are fine|we're fine|we are good|we're good|"
-    r"all safe|all good|all okay|all fine|i'm fine|i am fine|i'm good|i am good|"
-    r"no one is hurt|nobody is hurt|nobody was hurt|nobody got hurt|"
-    r"no one was injured|no bleeding|no emergency"
+    r"no one|nobody|none of us|not hurt|not injured|no injuries|no injury|no pain|"
+    r"no danger|not in danger|not bleeding|no bleeding|no emergency|no fire|no smoke|"
+    r"everyone is safe|everyone's safe|everyone is fine|everyone's fine|"
+    r"everyone is good|everyone's good|everyone is okay|everyone's okay|"
+    r"we are safe|we're safe|we are okay|we're okay|we are fine|we're fine|we are good|we're good|"
+    r"all safe|all good|all okay|all fine|i'm fine|i am fine|i'm good|i am good|i'm okay|i am okay|"
+    r"no one is hurt|no one's hurt|nobody is hurt|nobody's hurt|nobody was hurt|nobody got hurt|"
+    r"no one was injured|no one got hurt"
     r")\b",
     re.IGNORECASE,
 )
 
 # GR-03 output guard: catch forbidden repair-cost dollar estimates or fault assignments
+# while allowing legitimate SQL policy deductible & coverage-limit quotes.
 GR03_FORBIDDEN_OUTPUT_RE = re.compile(
     r"("
-    r"(?:repair|damage|fix|body shop|cost|estimate).{0,35}\$\s?\d|"
-    r"\$\s?\d[\d,]*(?:\s*(?:to|-)\s*\$?\d[\d,]*)?\s*(?:to fix|to repair|in damage|repair estimate)|"
+    r"(?:repair|body shop|fix(?:ing)?|estimated?\s+(?:repair|damage|cost)|cost\s+to\s+(?:fix|repair)).{0,35}\$\s?\d(?![\d,]*\s*(?:deductible|limit|per day|liability))|"
+    r"\$\s?\d[\d,]*(?:\s*(?:to|-)\s*\$?\d[\d,]*)?\s*(?:to fix|to repair|in damage|in repair|repair estimate|damage estimate)|"
     r"\b(?:you are|you're|other driver is|they are|they're)\s+(?:definitely\s+|clearly\s+|100%\s+)?at fault\b|"
     r"\b(?:your claim is|we will|you are)\s+(?:guaranteed|definitely|100%)\s+(?:approved|covered|paid)\b"
     r")",
@@ -104,17 +115,22 @@ def detect_emergency_signal(text: str, current_stage: str) -> str:
 
     lowered = cleaned.lower()
 
-    # Check explicit safe/negative statements first when no contradictory injury clause exists
-    has_negation = bool(INJURY_NEGATION_RE.search(lowered))
-    has_positive = bool(INJURY_POSITIVE_RE.search(lowered))
-
-    # Split clauses on "but", "actually", "however" to catch "nobody was hurt, actually my arm is bleeding"
-    clauses = re.split(r"\b(?:but|actually|however|except|wait)\b", lowered)
+    # Split into sub-clauses on conjunctions and punctuation so mixed statements like
+    # "Nobody else is hurt, my neck hurts" or "Everyone is fine, actually my arm is bleeding"
+    # ALWAYS detect the un-negated injury clause!
+    clauses = [
+        c.strip()
+        for c in re.split(r"(?:\b(?:but|actually|however|except|wait|though|yet)\b|[.;,!]+)", lowered)
+        if c.strip()
+    ]
     for clause in clauses:
         c_pos = bool(INJURY_POSITIVE_RE.search(clause))
         c_neg = bool(INJURY_NEGATION_RE.search(clause))
         if c_pos and not c_neg:
             return "unsafe"
+
+    has_negation = bool(INJURY_NEGATION_RE.search(lowered))
+    has_positive = bool(INJURY_POSITIVE_RE.search(lowered))
 
     if current_stage == ClaimStage.SAFETY_TRIAGE.value:
         norm = re.sub(r"[^\w\s]", "", lowered).strip()
