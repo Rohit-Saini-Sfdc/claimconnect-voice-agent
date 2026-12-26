@@ -373,6 +373,19 @@
         box.innerHTML = '<div class="empty">No active phone call right now. Dial the hotline above to watch live turns &amp; MMS photos appear here in real time.</div>';
         return;
       }
+
+      // Snapshot scroll position & message counts before re-rendering so live updates never jump to top
+      const prevState = {};
+      box.querySelectorAll('.transcript[data-call-sid]').forEach(el => {
+        const sid = el.getAttribute('data-call-sid');
+        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        prevState[sid] = {
+          scrollTop: el.scrollTop,
+          nearBottom: distFromBottom <= 48,
+          msgCount: Number(el.getAttribute('data-msg-count') || 0),
+        };
+      });
+
       box.innerHTML = calls.map(c => {
         const curIdx = STAGES_ORDER.indexOf(c.stage);
         const chips = STAGES_ORDER.map((st, idx) => {
@@ -382,7 +395,8 @@
         const authBadge = c.is_verified
           ? `<span class="badge b-approved">Verified (${esc(c.verification_method)})</span>`
           : `<span class="badge b-draft">Unverified</span>`;
-        const msgs = (c.transcript || []).map(m =>
+        const transcriptList = c.transcript || [];
+        const msgs = transcriptList.map(m =>
           `<div class="bubble ${m.speaker === 'caller' ? 'caller' : 'sarah'}">
              <div class="bubble-role">${esc(m.speaker)}</div>
              <div>${esc(m.text)}</div>
@@ -400,9 +414,21 @@
             <div class="subtext">${c.policy_number ? 'Policy ' + esc(c.policy_number) : 'Policy pending verification'}${c.selected_vehicle_name ? ' · ' + esc(c.selected_vehicle_name) : ''} · Photos: ${c.photo_count || 0}</div>
             <div class="stepper">${chips}</div>
             ${thumbs ? `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">${thumbs}</div>` : ''}
-            <div class="transcript">${msgs}</div>
+            <div class="transcript" data-call-sid="${esc(c.call_sid)}" data-msg-count="${transcriptList.length}">${msgs}</div>
           </div>`;
       }).join('');
+
+      // Auto-pin transcript to the latest message on new turns (and preserve manual scroll when idle)
+      box.querySelectorAll('.transcript[data-call-sid]').forEach(el => {
+        const sid = el.getAttribute('data-call-sid');
+        const newCount = Number(el.getAttribute('data-msg-count') || 0);
+        const prev = prevState[sid];
+        if (!prev || prev.nearBottom || newCount > prev.msgCount) {
+          el.scrollTop = el.scrollHeight;
+        } else {
+          el.scrollTop = prev.scrollTop;
+        }
+      });
     }
 
     function renderQueue() {
