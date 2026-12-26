@@ -309,3 +309,64 @@ When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Veri
 - **Required Deliverables:** Working live phone number (upgrade off Trial after Jan 5 using the $25 promo code), public repo with **MIT open-source license**, text description, and a **public YouTube demo video under 3 minutes** (show a live working call in the first 10–15 seconds).
 - **Multi-Submission Rule:** Multiple entries by the same entrant must be **unique and substantially different**.
 - **Post-Deadline Freeze:** Do **not** modify the repo, video, or linked materials after Jan 25, 2027, 5:00 PM PT (make a copy/fork to continue building afterward).
+
+---
+
+### 5. Real End-to-End Technical Call Trace (`CLM-1001`)
+
+#### Q28: Technically, what exact files, methods, LangGraph nodes, LLM calls, DB writes, and frontend SSE events executed during the first live call that created `CLM-1001`?
+
+On **Dec 26, 2026**, our first full end-to-end live phone test dialed `+1 507 690 6958` and created **`CLM-1001`** (`251.9s` duration · `15` spoken turns · `10/10` tools succeeded · `0` errors · `avg TTFT 1,609ms` · `4,341` input / `442` output tokens · **~$0.00046** estimated Gemini cost).
+
+##### A. Per-Turn Technical Hop Map (Twilio → Backend → LangGraph/LLM → DB → Frontend)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Twilio as Twilio Conversation Relay
+    participant Main as app/main.py (conversation_relay_ws)
+    participant Graph as app/agent/graph.py (ClaimWorkflowOrchestrator)
+    participant LLM as app/agent/llm_factory.py (GeminiVoiceClient)
+    participant Tools as app/agent/tool_registry.py + app/services/*
+    participant DB as app/db/ (SQLAlchemy + SQLite/Postgres)
+    participant UI as app/static/dashboard.html (SSE + REST)
+
+    Twilio->>Main: WSS JSON {"type":"prompt","voicePrompt":"..."}
+    Main->>Main: Coalesce speech fragments (_compute_debounce_sec) + cancel_active_turn()
+    Main->>UI: DashboardEventBus.publish("transcript") -> SSE /api/events/stream
+    Main->>Graph: orchestrator.run_turn(call_state, user_text, on_token=on_token)
+    Graph->>Graph: Node 1: _guardrail_router() [GR-01 regex, intent, policy/dup/digest rules]
+    Graph->>LLM: Node 2: _agent_node() -> _run_hedged_turn() -> stream_turn(messages, sys_prompt, tools)
+    alt Model requests a tool (Pass 1)
+        LLM-->>Graph: TurnEvent(kind="tool_call", tool_name, tool_args)
+        Graph->>Tools: Node 3: _tool_gate() -> StageGatedToolRegistry.execute()
+        Tools->>DB: Read/write SQL tables + log_guardrail_event()
+        DB-->>Tools: Authoritative result
+        Tools-->>Graph: (tool_result, state_updates) -> loops back to Node 1 (_guardrail_router)
+        Graph->>LLM: Node 2 (Pass 2, speak-only tools=[]) -> stream_turn()
+    end
+    LLM-->>Main: Streaming text chunks via _token_callback_var -> on_token()
+    Main-->>Twilio: WSS JSON {"type":"text","token":"...","last":false} (live TTS playback)
+    Graph->>Graph: Node 4: _finalize_node() [GR-03 regex check, strip [[END_CALL]]]
+    Main->>DB: CallMetricsTracker.persist() (call_telemetry table)
+    Main->>UI: DashboardEventBus.publish("stage_changed" / "telemetry_updated" / "claim_created")
+    Main-->>Twilio: WSS JSON {"type":"text","token":"","last":true}
+    UI->>Main: scheduleRefresh() (400ms throttle) -> GET /api/claims + GET /api/telemetry
+    UI->>UI: renderActiveCalls() (auto-scrolls transcript) + renderQueue() + inspectClaim()
+```
+
+##### B. Turn-by-Turn Technical Walkthrough of Live Call `CLM-1001`
+
+| Phase / Turn | Caller Input & Live Timing | Backend Entry & LangGraph Path (`file :: method`) | LLM & Tool Calls Executed | Database & Frontend Dashboard Effect |
+| --- | --- | --- | --- | --- |
+| **0. Handshake & Setup** (`11:45:37`) | Caller dials `+1 507 690 6958` | 1. Twilio `POST /twiml` → `app/main.py :: twiml()` returns `<ConversationRelay url="wss://.../ws" ttsProvider="google" voice="en-US-Journey-O" dtmfDetection="true"/>`.<br>2. Twilio opens `WSS /ws` → `app/main.py :: conversation_relay_ws()` receives `setup`.<br>3. `state.py :: initial_call_state()` + `memory_service.py :: search_caller_memory()` (`memories=0`, first call) + `call_registry.py :: ActiveCallRegistry.register()` + `telemetry_service.py :: CallMetricsTracker()`. | None (Twilio plays `WELCOME_GREETING` from `app/agent/prompts.py` immediately). | `DashboardEventBus.publish("call_started")` → Browser `EventSource('/api/events/stream')` fires `scheduleRefresh()` → `GET /api/claims` → `renderActiveCalls()` displays active call card. `SilenceGuard.arm()` starts playback-aware timer. |
+| **1. Intent** (`11:45:49`) | *"A new accident?"* (`TTFT 1,361ms`) | `app/main.py :: flush_pending_prompts()` (`0.6s` debounce) → `graph.py :: run_turn()` → `_guardrail_router()` calls `classify_initial_intent()` → transitions `GREETING_AND_INTENT → SAFETY_TRIAGE`. | **1 Gemini pass** (`gemini-3.1-flash-lite`, `thinking_level="minimal"`): speaks *"First, is anyone hurt or in immediate danger?"* | `CallMetricsTracker.persist()` upserts `call_telemetry`; SSE `stage_changed` moves UI stepper to **Safety**. |
+| **2. `GR-01` Safety** (`11:46:02`) | *"No. Every... Everyone is fine."* (`TTFT 1,321ms`) | `_guardrail_router()` runs `detect_emergency_signal()` → `"safe"` → logs `GR-01 passed` → transitions `SAFETY_TRIAGE → IDENTITY_VERIFICATION`. | **1 Gemini pass:** asks caller to say or punch in their 4-digit PIN. | `audit_service.py :: log_guardrail_event()` writes `GR-01 passed` row to `guardrail_audit_events`; UI stepper advances to **Verify**. |
+| **3. `GR-02` Verify + Auto-Provision** (`11:46:21`) | *"Yeah. My PIN is 2 4 6 8."* (`TTFT 1,809ms`) | `_agent_node()` binds ONLY `[trigger_safety_escalation, send_verification_otp, verify_caller_code]` (`tool_registry.py :: allowed_tools_for_state()`). | **Pass 1:** Gemini calls `verify_caller_code(code="2468")`.<br>**Tool Gate:** `tool_registry.py :: _tool_verify_caller_code()` → `verification_service.py :: check_code()` (`pin_fallback`).<br>**Router loop (`POLICY_LOAD`):** `policy_service.py :: load_or_provision_caller_policy()` → `seed.py :: provision_demo_policy_for_caller()` auto-creates 2-vehicle policy (`2023 Honda Accord`, `2021 Subaru Outback`, 7 coverages) → transitions to `VEHICLE_SELECTION`.<br>**Pass 2 (`tools=[]`):** asks which vehicle was involved. | Writes `policies`, `policy_coverages` (7 rows), `policy_participants`, `vehicles` (2 rows), and `GR-02 passed` audit event. Dashboard badge flips **Unverified → Verified (pin_fallback)** and displays policy number! |
+| **4. `FR-15` Vehicle** (`11:46:37`) | *"Honda."* (`TTFT 1,815ms`) | `VEHICLE_SELECTION` binds `select_vehicle`. | **Pass 1:** Gemini calls `select_vehicle(vehicle_query="Honda")`.<br>**Tool Gate:** `policy_service.py :: match_active_vehicle()` matches `2023 Honda Accord` → `claim_service.py :: upsert_draft_claim()` creates draft row → transitions to `INCIDENT_INTAKE`.<br>**Pass 2:** asks for accident date. | Inserts initial `claims` row (`status="draft"`) so even a dropped call preserves progress (`J6`); UI card updates with `2023 Honda Accord`. |
+| **5–10. `INCIDENT_INTAKE` + Live Barge-In** (`11:46:50`–`11:48:28`) | Date (*"today"*), time (*"Around 11"*), location (*"Leander in front of Costco"*), type (*"hit me from the back"*), other driver, drivable (`TTFT 659–2,774ms`) | 6 incremental turns through `_agent_node()` → `_tool_gate()` → `_tool_record_incident_details()` → `claim_service.py :: parse_natural_date()` (`2026-12-26`) + `policy_service.py :: evaluate_policy_in_force()` (`policy_in_force=True`).<br>**Live Barge-In (`11:48:11`):** Caller added *"Hit me from the back."* mid-generation → `app/main.py :: cancel_active_turn()` cancelled the stale task (`Streaming turn cancelled (barge-in)`), merged user turns, and cleanly asked if the Honda was drivable. | Each turn: **Pass 1** calls `record_incident_details(...)` → updates draft row in SQL → checks `state.py :: missing_incident_fields()`. Once all required fields filled, `_guardrail_router()` transitions `INCIDENT_INTAKE → EVIDENCE_COLLECTION`.<br>**Pass 2:** invites caller to text MMS photos or skip. | Continuously updates draft row in `claims` table; SSE `transcript` & `stage_changed` stream bubbles to Dashboard in real time. |
+| **11. Coalescing + `FR-08` Skip + `GR-04` Digest** (`11:48:41`) | Split STT: *"No. I don't want to."* + *"Send any photos."* (`372ms` apart → merged into 1 turn; `TTFT 1,621ms`) | `app/main.py :: prompt_debounce_sec` coalesced both fragments into `"No. I don't want to. Send any photos."` before calling LangGraph. | **Pass 1:** Gemini calls `record_photo_decision(action="skip")`.<br>**Router loop:** `DUPLICATE_CHECK` runs `claim_service.py :: find_potential_duplicates()` (0 matches) → enters `CONFIRMATION_READBACK` → calls `tool_registry.py :: prepare_server_summary_digest()` → `claim_service.py :: create_confirmation_digest()` hashes exact facts into SHA-256.<br>**Pass 2:** reads full verified summary back aloud and asks for explicit confirmation (`summary_read_back=True`). | Inserts 5-min single-use SHA-256 row in `confirmation_digests`; updates `claims.photo_evidence_status = "pending"`; UI stepper hits **Confirm**. |
+| **12. `GR-04` Rejection Test** (`11:49:16`) | *"No."* (`TTFT 667ms`) | `CONFIRMATION_READBACK` (`summary_read_back=True`). | **1 Gemini pass (0 tools):** respects `"No."`, does NOT invoke `submit_claim`, asks *"What part of the information would you like to change?"* | Zero claim submitted — `GR-04` confirmation gate verified live! |
+| **13. Claim Submit (`CLM-1001`) + Best-Effort SMS** (`11:49:26`) | *"I actually submit it."* (`TTFT 1,375ms`) | `CONFIRMATION_READBACK` → `_tool_submit_claim()` → `claim_service.py :: submit_verified_claim()` validates SHA-256 digest matches current server facts, allocates sequential **`CLM-1001`** (`next_claim_number`), marks digest consumed, sets `status="submitted"`, logs `GR-04 passed`, transitions to `WRAP_UP`. | **Pass 1:** Gemini calls `submit_claim(caller_confirmed="explicit_yes")`.<br>**Pass 2:** reads *"C-L-M, one zero zero one"* digit by digit and asks *"Is there anything else I can help you with today?"* | Updates `claims` (`CLM-1001`, `submitted`), consumes `confirmation_digests`, inserts `GR-04 passed` audit.<br>`app/main.py` publishes SSE `claim_created` (Dashboard instantly moves `CLM-1001` into **Submitted** queue!) and spawns async `_dispatch_best_effort_sms_receipt()` → `twilio_clients.py :: send_claim_receipt_sms()` (Twilio returned HTTP `201`, later carrier-filtered with A2P `30034` without affecting the call). |
+| **14. Clean `WRAP_UP` & Disconnect** (`11:49:43`) | *"No. That's all. Thank you."* (`TTFT 455ms`, `total 553ms`) | `WRAP_UP` → `_agent_node()` emits goodbye + `[[END_CALL]]` → `_finalize_node()` strips `[[END_CALL]]` and sets `end_call=True`. | **1 Gemini pass:** *"You're very welcome. I hope you have a calm rest of your day."* | `app/main.py` sends Twilio `{"type":"end"}`, persists final `CallMetricsTracker` (`call_telemetry`), calls `memory_service.py :: save_call_memory()` asynchronously, unregisters `ActiveCallRegistry`, and publishes SSE `call_ended`. |
+| **15. Post-Call Adjuster Action (`DR-05`)** | Adjuster clicks **Mark In Review** in browser | `dashboard.html :: updateStatus()` → `PATCH /api/claims/{claim_id}/status` → `app/api/dashboard_routes.py :: update_claim_status()`. | None (pure deterministic REST + SQL). | Updates `claims.status = "in_review"` in SQLite and broadcasts SSE `claim_updated` — ready to be read live from SQL on Call #2! |
