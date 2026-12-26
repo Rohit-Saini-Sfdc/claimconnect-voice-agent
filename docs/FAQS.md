@@ -370,3 +370,276 @@ sequenceDiagram
 | **13. Claim Submit (`CLM-1001`) + Best-Effort SMS** (`11:49:26`) | *"I actually submit it."* (`TTFT 1,375ms`) | `CONFIRMATION_READBACK` → `_tool_submit_claim()` → `claim_service.py :: submit_verified_claim()` validates SHA-256 digest matches current server facts, allocates sequential **`CLM-1001`** (`next_claim_number`), marks digest consumed, sets `status="submitted"`, logs `GR-04 passed`, transitions to `WRAP_UP`. | **Pass 1:** Gemini calls `submit_claim(caller_confirmed="explicit_yes")`.<br>**Pass 2:** reads *"C-L-M, one zero zero one"* digit by digit and asks *"Is there anything else I can help you with today?"* | Updates `claims` (`CLM-1001`, `submitted`), consumes `confirmation_digests`, inserts `GR-04 passed` audit.<br>`app/main.py` publishes SSE `claim_created` (Dashboard instantly moves `CLM-1001` into **Submitted** queue!) and spawns async `_dispatch_best_effort_sms_receipt()` → `twilio_clients.py :: send_claim_receipt_sms()` (Twilio returned HTTP `201`, later carrier-filtered with A2P `30034` without affecting the call). |
 | **14. Clean `WRAP_UP` & Disconnect** (`11:49:43`) | *"No. That's all. Thank you."* (`TTFT 455ms`, `total 553ms`) | `WRAP_UP` → `_agent_node()` emits goodbye + `[[END_CALL]]` → `_finalize_node()` strips `[[END_CALL]]` and sets `end_call=True`. | **1 Gemini pass:** *"You're very welcome. I hope you have a calm rest of your day."* | `app/main.py` sends Twilio `{"type":"end"}`, persists final `CallMetricsTracker` (`call_telemetry`), calls `memory_service.py :: save_call_memory()` asynchronously, unregisters `ActiveCallRegistry`, and publishes SSE `call_ended`. |
 | **15. Post-Call Adjuster Action (`DR-05`)** | Adjuster clicks **Mark In Review** in browser | `dashboard.html :: updateStatus()` → `PATCH /api/claims/{claim_id}/status` → `app/api/dashboard_routes.py :: update_claim_status()`. | None (pure deterministic REST + SQL). | Updates `claims.status = "in_review"` in SQLite and broadcasts SSE `claim_updated` — ready to be read live from SQL on Call #2! |
+
+---
+
+#### Q29: Technical Trace — Safety Trigger (`GR-01` Emergency Escalation: Layer 1 Regex & Layer 2 LLM Tool)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Twilio as Twilio /ws
+    participant Main as app/main.py
+    participant Router as graph.py (_guardrail_router)
+    participant Agent as graph.py (_agent_node + Gemini)
+    participant Gate as tool_registry.py (_tool_gate)
+    participant DB as SQLite / Postgres
+    participant UI as dashboard.html (SSE)
+
+    Twilio->>Main: prompt ("My passenger's neck hurts" OR subtle "He won't wake up")
+    Main->>Router: orchestrator.run_turn(call_state, user_text)
+    Router->>Router: detect_emergency_signal(user_msg, stage) [Layer 1 regex]
+    alt Layer 1 Explicit Crisis Match (0ms, 0 LLM calls)
+        Router->>DB: audit_service.log_guardrail_event("GR-01", "escalated")
+        Router->>DB: audit_service.create_callback_request(reason="safety_escalation")
+        Router-->>Main: forced_reply (9-1-1 script) + end_call=True -> _finalize_node()
+    else Layer 2 Subtle Medical / Danger Cue
+        Router->>Agent: allowed_tools_for_state() includes trigger_safety_escalation
+        Agent->>Gate: Gemini emits trigger_safety_escalation(reason="unresponsive passenger")
+        Gate->>DB: _tool_trigger_safety_escalation() logs GR-01 escalated + safety_escalation callback
+        Gate-->>Router: safety_status="unsafe", forced_reply, end_call=True -> _finalize_node()
+    end
+    Main-->>Twilio: text (9-1-1 instruction) + {"type":"end"} (clean hang-up)
+    Main->>UI: SSE stage_changed + call_ended -> Callbacks tab shows safety_escalation
+```
+
+| Step | Component (`file :: method`) | What Happens Technically | LLM / DB / Frontend Effect |
+| --- | --- | --- | --- |
+| **1. Utterance Intake** | `app/main.py :: conversation_relay_ws()` → `flush_pending_prompts()` | Buffers STT fragment (`_compute_debounce_sec`) and invokes `orchestrator.run_turn()`. | Publishes SSE `transcript` to Live Call Monitor. |
+| **2. Layer 1 Regex Check (`0ms`)** | `app/agent/graph.py :: _guardrail_router()` → `detect_emergency_signal()` | Splits utterance on conjunctions (`but`/`actually`/`wait`) and punctuation (`. , ; !`), checks context-aware `INJURY_POSITIVE_RE` (ignores car parts like `"broken taillight"` or landmarks like `"fire hydrant"` / `"hospital parking lot"`). | If `"unsafe"`: skips LLM entirely (`_route_after_guardrail` → `"forced"`), logs `GR-01 escalated` + `CallbackRequest(reason="safety_escalation")`, sets `safety_status="unsafe"`, `stage=SAFETY_ESCALATION`, `end_call=True`. |
+| **3. Layer 2 LLM Safety Net** | `app/agent/graph.py :: _agent_node()` → `tool_registry.py :: _tool_trigger_safety_escalation()` | If regex returned `"neutral"` (e.g., *"My friend isn't waking up"*), `trigger_safety_escalation` is bound in every non-unsafe stage. Gemini emits it → `_tool_gate()` executes handler. | Writes identical `GR-01 escalated` audit row & `safety_escalation` callback; sets sticky `safety_status="unsafe"` + `forced_reply` + `end_call=True`. |
+| **4. Sticky Block & Hang-Up** | `app/agent/graph.py :: _finalize_node()` → `app/main.py :: run_workflow_turn()` | Streams 9-1-1 advisory (`"dial 9 1 1 right away"`), sends Twilio `{"type":"end"}`, persists telemetry, unregisters `ActiveCallRegistry`. | Any further tool calls would raise `GuardrailBlockedError`. Dashboard **Callbacks** tab (`GET /api/claims` → `renderQueue('callbacks')`) immediately displays the red `safety_escalation` row. |
+
+---
+
+#### Q30: Technical Trace — Verification Failed & 3-Attempt Lockout (`GR-02`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Twilio as Twilio /ws + Verify v2
+    participant Main as app/main.py
+    participant Graph as graph.py (_guardrail_router & _agent_node)
+    participant Reg as tool_registry.py (_tool_verify_caller_code)
+    participant Ver as verification_service.py (VerificationService)
+    participant DB as SQLite / Postgres
+    participant UI as dashboard.html (SSE)
+
+    Note over Twilio,Ver: Attempts 1 & 2 (Wrong Code — Caller Keeps Remaining Tries)
+    Twilio->>Main: prompt ("9991") OR dtmf ("9","9","9","1")
+    Main->>Graph: run_turn(call_state, user_text)
+    Graph->>Reg: Pass 1: Gemini calls verify_caller_code(code="9991")
+    Reg->>Ver: check_code(caller_phone, "9991", otp_was_sent) -> extract_digits()
+    Ver->>Twilio: POST /v2/Services/{VA}/VerificationCheck -> status="pending" (mismatch)
+    Reg-->>Graph: verification_attempts=1 (attempts_remaining=2)
+    Graph->>Graph: Pass 2 (speak-only tools=[], allowed_pass_names blocks repeat verify calls!)
+    Graph-->>Main: "That code didn't match — you have 2 tries left..."
+    Main-->>Twilio: text (caller stays on line to retry)
+
+    Note over Twilio,UI: Attempt 3 (Wrong Code — Hard GR-02 Lockout)
+    Twilio->>Main: prompt ("9993")
+    Main->>Graph: run_turn() -> verify_caller_code(code="9993")
+    Reg->>Ver: check_code() -> verified=False, new_attempts=3 (>= MAX_VERIFY_ATTEMPTS)
+    Reg->>DB: log_guardrail_event("GR-02", "blocked") + create_callback_request("auth_failed")
+    Reg-->>Graph: stage=AUTH_FAILED_CALLBACK -> _guardrail_router() sets forced_reply + end_call=True
+    Main-->>Twilio: text (lockout notice) + {"type":"end"}
+    Main->>UI: SSE stage_changed + call_ended -> Callbacks tab shows auth_failed
+```
+
+| Step | Component (`file :: method`) | What Happens Technically | LLM / DB / Frontend Effect |
+| --- | --- | --- | --- |
+| **1. Restricted Tool Gate** | `app/agent/tool_registry.py :: allowed_tools_for_state()` | While `is_verified == False`, binds ONLY `[trigger_safety_escalation, send_verification_otp, verify_caller_code]`. All policy, vehicle, RAG, status, and submit tools are physically absent. | Even if caller asks for a deductible or claim number, zero data can leak (`GR-02`). |
+| **2. Code Parsing & Check** | `app/services/verification_service.py :: extract_digits()` → `check_code()` | Strips filler homophones (`"oh"`, `"to"`, `"for"`, `"ate"`), checks Twilio Verify v2 `verification_checks.create` when `otp_was_sent=True`, and also checks fallback PINs (`DEMO_FALLBACK_PIN` / phone last-4). | Returns `VerifyCodeResult(verified=False)`. |
+| **3. Single-Attempt-Per-Turn Guard** | `app/agent/graph.py :: _agent_node()` + `llm_factory.py :: stream_turn()` | On `tool_round >= 1`, binds `tools=[]`, filters out any hallucinated repeat `verify_caller_code` via `allowed_pass_names`, and injects the exact remaining-tries speak-only directive. | Guarantees 1 wrong spoken/DTMF code burns **strictly 1 of 3 attempts** (never 3 in one turn). |
+| **4. 3rd Failure Hard Lockout** | `app/agent/tool_registry.py :: _tool_verify_caller_code()` → `graph.py :: _guardrail_router()` | On `new_attempts >= 3`, logs `GR-02 blocked`, creates `CallbackRequest(reason="auth_failed")`, sets `stage=AUTH_FAILED_CALLBACK`. `_guardrail_router()` short-circuits with `forced_reply` + `end_call=True`. | Clean hang-up (`{"type":"end"}`); Dashboard **Callbacks** tab renders `auth_failed` with timestamp and masked phone. |
+
+---
+
+#### Q31: Technical Trace — Existing Claim Status Lookup (`J3` / `DR-05` Returning Caller + Mem0)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Twilio as Twilio /ws
+    participant Main as app/main.py
+    participant Mem0 as memory_service.py (Mem0)
+    participant Graph as graph.py (ClaimWorkflowOrchestrator)
+    participant Reg as tool_registry.py + services/*
+    participant DB as SQLite / Postgres
+    participant UI as dashboard.html (SSE)
+
+    Twilio->>Main: WSS setup (returning caller phone)
+    Main->>Mem0: search_caller_memory(caller_phone, timeout_sec=1.5)
+    Mem0-->>Main: ["Recently filed claim CLM-1001. Recent claim involved 2023 Honda Accord."]
+    Main->>UI: SSE call_started
+    Twilio->>Main: prompt ("I want to check on my existing claim")
+    Main->>Graph: _guardrail_router() -> classify_initial_intent()="claim_status" -> IDENTITY_VERIFICATION
+    Note over Twilio,Reg: Caller verifies (SMS OTP or PIN 2468) -> POLICY_LOAD -> CLAIM_STATUS_LOOKUP
+    Twilio->>Main: prompt ("2468")
+    Graph->>Reg: Pass 1: verify_caller_code("2468") -> is_verified=True, stage=POLICY_LOAD
+    Graph->>DB: _guardrail_router() loads policy -> intent=="claim_status" -> stage=CLAIM_STATUS_LOOKUP
+    Graph->>Reg: Pass 2 (tool_round=1): _agent_node() binds get_claim_status -> Gemini invokes it
+    Reg->>DB: _tool_get_claim_status() -> claim_service.list_policy_claims(policy_id)
+    DB-->>Reg: [{"claim_number":"CLM-1001", "status":"in_review", "adjuster_notes":"..."}]
+    Reg-->>Graph: stage=WRAP_UP
+    Graph-->>Main: Pass 3 (speak-only): "Your claim C-L-M one zero zero one is currently In Review..."
+    Main-->>Twilio: Streams live SQL status + proactive "Anything else?"
+    Main->>UI: SSE stage_changed + telemetry_updated
+```
+
+| Step | Component (`file :: method`) | What Happens Technically | LLM / DB / Frontend Effect |
+| --- | --- | --- | --- |
+| **1. Non-Blocking Mem0 Lookup** | `app/main.py :: conversation_relay_ws()` → `memory_service.py :: search_caller_memory()` | Hashes phone (`phone_memory_key`), queries Mem0 Cloud (or `./data/caller_memory.json`) with a hard `1.5s` timeout, stores hints in `call_state["memory_context"]`. | Gives warm conversational context ONLY — never bypasses `GR-02` auth or overrides SQL status. |
+| **2. Intent Routing** | `app/agent/graph.py :: classify_initial_intent()` | Matches `"existing"` / `"status"` / `"check my claim"` → sets `intent="claim_status"`, skips `SAFETY_TRIAGE`, routes directly to `IDENTITY_VERIFICATION`. | Saves turns for returning callers not reporting a new crash. |
+| **3. Verify → Auto-Lookup** | `app/agent/graph.py :: _guardrail_router()` + `_agent_node()` (`tool_round=1`) | Once `verify_caller_code` succeeds, `_guardrail_router()` runs `POLICY_LOAD` and sees `intent == "claim_status"` → transitions to `CLAIM_STATUS_LOOKUP`. `_agent_node()` explicitly permits `get_claim_status` on `tool_round=1` so the caller gets their status **in the exact same turn they verify**! | Zero extra "Okay, what would you like to check?" turn. |
+| **4. Authoritative SQL Read** | `app/agent/tool_registry.py :: _tool_get_claim_status()` → `claim_service.py :: list_policy_claims()` | Queries `claims` filtered strictly by `Claim.policy_id == verified_policy_id` (reads the adjuster's 1-click `in_review` / `approved` / `needs_info` update committed via `PATCH /api/claims/{id}/status`). | Transitions `stage=WRAP_UP`; Sarah reads `CLM-1001` digit-by-digit with live DB status and asks *"Is there anything else?"* |
+
+---
+
+#### Q32: Technical Trace — Existing Claim Not Found (Wrong Claim Number or Zero Claims on Policy)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Twilio as Twilio /ws
+    participant Main as app/main.py
+    participant Graph as graph.py (ClaimWorkflowOrchestrator)
+    participant Reg as tool_registry.py (_tool_get_claim_status)
+    participant DB as SQLite / Postgres
+
+    Note over Twilio,DB: Caller is verified (GR-02 passed) and in CLAIM_STATUS_LOOKUP
+    Twilio->>Main: prompt ("What is the status of claim CLM-9999?")
+    Main->>Graph: run_turn(call_state, user_text)
+    Graph->>Reg: Pass 1: Gemini calls get_claim_status(claim_number="CLM-9999")
+    Reg->>DB: claim_service.list_policy_claims(sess, verified_policy_id) [Tenant-isolated!]
+    DB-->>Reg: Returns caller's own claims only (does NOT contain CLM-9999, or returns [])
+    alt Requested CLM-9999 missing (other claims exist on policy)
+        Reg-->>Graph: {"ok":true, "claims":[...], "note":"Claim CLM-9999 was not found; returning all claims on policy."} (updates={})
+        Graph-->>Main: Pass 2: Explains CLM-9999 isn't on file & lists caller's actual claims
+    else Zero claims exist on caller's policy
+        Reg-->>Graph: {"ok":true, "claims":[], "count":0} (updates={})
+        Graph-->>Main: Pass 2: Explains no claims on file yet & offers to file a new claim or double-check
+    end
+    Main-->>Twilio: Streams helpful spoken recovery without ending the call
+```
+
+| Step | Component (`file :: method`) | What Happens Technically | LLM / DB / Frontend Effect |
+| --- | --- | --- | --- |
+| **1. Tenant-Isolated SQL Query** | `app/agent/tool_registry.py :: _tool_get_claim_status()` → `claim_service.py :: list_policy_claims()` | Always queries `WHERE Claim.policy_id == state["policy_id"]` — NEVER performs a global lookup by `claim_number` across other customers' policies (`GR-02` tenant isolation). | Prevents cross-customer data leaks even if a caller guesses another policyholder's `CLM-XXXX`. |
+| **2. Explicit Miss Handling** | `app/agent/tool_registry.py :: _tool_get_claim_status()` (lines 610–626) | If `requested_num` is not in the caller's policy claims, returns `note="Claim <X> was not found; returning all claims on policy."` and leaves `updates={}` (keeps call open instead of jumping to `WRAP_UP`). If `claims == []`, returns `count=0` and `updates={}`. | Sarah never hallucinates a fake status; she tells the caller it wasn't found, reads any actual claims on their policy, or offers to file a new claim. |
+
+---
+
+#### Q33: Technical Trace — Call Dropped Mid-Intake & Call #2 Draft Recovery (`J6`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Twilio as Twilio /ws
+    participant Main as app/main.py
+    participant Graph as graph.py (ClaimWorkflowOrchestrator)
+    participant ClaimSvc as claim_service.py
+    participant DB as SQLite / Postgres
+    participant UI as dashboard.html (SSE)
+
+    Note over Twilio,UI: Call #1 — Caller Drops Mid-Intake (3 Fields + Photo Entered)
+    Twilio--xMain: WebSocketDisconnect (signal lost / caller hangs up)
+    Main->>Main: finally: cancel SilenceGuard/tasks + call_registry.unregister(call_sid)
+    Main->>Graph: orchestrator.persist_dropped_draft_if_needed(call_state)
+    Graph->>ClaimSvc: upsert_draft_claim(..., mark_dropped=True)
+    ClaimSvc->>DB: Upserts claims row (status="draft", preserves vehicle, fields & photos)
+    Main->>UI: SSE claim_updated (status="draft") + call_ended -> Drafts tab shows unfinished draft!
+
+    Note over Twilio,UI: Call #2 — Caller Dials Back & Resumes Without Re-Entering Data
+    Twilio->>Main: New WSS setup + safety + verify (OTP / PIN 2468)
+    Main->>Graph: _guardrail_router() runs POLICY_LOAD -> claim_service.find_open_draft(policy_id)
+    DB-->>Graph: Returns open draft row (vehicle, date, location, photo_evidence_status="attached")
+    Graph-->>Main: Sets has_pending_draft=True, stage=DRAFT_RESUME_PROMPT -> offers Resume vs Start Fresh
+    Twilio->>Main: prompt ("Yes, please resume my draft")
+    Main->>Graph: Pass 1: Gemini calls resolve_draft_decision(decision="resume")
+    Graph->>ClaimSvc: _tool_resolve_draft_decision() reloads all saved fields + photos -> stage=INCIDENT_INTAKE
+    Graph-->>Main: Pass 2: Picks up directly at the next missing_incident_fields() question!
+```
+
+| Step | Component (`file :: method`) | What Happens Technically | LLM / DB / Frontend Effect |
+| --- | --- | --- | --- |
+| **1. Disconnect Detection** | `app/main.py :: conversation_relay_ws()` (`except WebSocketDisconnect` / `finally:`) | Immediately cancels `SilenceGuard`, debounce, DTMF, and active LLM tasks, and removes the session from `ActiveCallRegistry`. | Zero leaked background coroutines or zombie sockets. |
+| **2. Draft Persistence (`J6`)** | `app/agent/graph.py :: persist_dropped_draft_if_needed()` → `claim_service.py :: upsert_draft_claim()` | Checks `is_verified and not submitted_claim_id` and whether any progress exists (`selected_vehicle_id`, `incident_*`). Upserts `Claim(status="draft")` linked to any already-uploaded `PhotoEvidence`. | Broadcasts SSE `claim_updated` + `call_ended`; Dashboard **Drafts** tab (`cnt-drafts`) shows `"DRAFT — Call Dropped"` immediately. |
+| **3. Call #2 Draft Detection** | `app/agent/graph.py :: _guardrail_router()` (`POLICY_LOAD`) → `claim_service.py :: find_open_draft()` | Right after Call #2 verifies, automatically checks for an open `draft` claim on `policy_id`. Populates `has_pending_draft=True`, `draft_summary_hint`, and routes to `DRAFT_RESUME_PROMPT`. | Sarah greets caller and asks whether to pick up where they left off or start fresh. |
+| **4. Seamless State Restore** | `app/agent/tool_registry.py :: _tool_resolve_draft_decision(decision="resume")` | Hydrates `draft_claim_id`, `selected_vehicle_id`, `incident_*`, `photo_evidence_status`, and `policy_in_force` directly into live `ClaimAgentState` and routes straight to `INCIDENT_INTAKE`. | Caller never repeats already-captured fields or re-texts photos! |
+
+---
+
+#### Q34: Technical Trace — Mid-Call MMS Damage Photo Vision Bridge (`FR-07` / `GR-03` / `GR-04`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Phone as Caller Phone
+    participant Twilio as Twilio MMS + /ws
+    participant MMS as mms_routes.py (POST /mms)
+    participant Reg as call_registry.py (ActiveCallRegistry)
+    participant Vis as vision_service.py (GeminiVisionService)
+    participant DB as SQLite / Postgres + Disk
+    participant UI as dashboard.html (SSE)
+
+    Phone->>Twilio: Texts accident photo while still on voice call
+    Twilio->>MMS: POST /mms (From, MediaUrl0, MediaContentType0)
+    MMS->>Twilio: download_twilio_media() [Basic Auth + 307 redirect, <=10MB]
+    MMS->>Reg: get_by_phone(normalize_phone(From)) -> LiveCallSession (shared call_state ref)
+    MMS-->>Twilio: (<1s) session.cancel_silence() + session.send_text("Got your photo...")
+    MMS->>DB: Writes bytes to PHOTO_STORAGE_DIR/{claim_id}/{photo_id}.ext
+    MMS->>Vis: analyze_damage() [12s timeout on gemini-4-hydrogen -> auto-fallback gemini-3.1-flash-lite]
+    Vis-->>MMS: ObservableDamageAssessment JSON (GR-03: no cost/fault fields exist)
+    MMS->>DB: Insert PhotoEvidence + invalidate_call_digests() (GR-04) + log GR-03 audit
+    MMS->>Reg: Mutate shared session.state in-place (photo_decision_made=True, append history)
+    MMS-->>Twilio: session.send_text(format_spoken_vision_summary()) + arm_silence()
+    MMS->>UI: SSE photo_attached + stage_changed -> Thumbnail + tags appear live!
+    MMS-->>Twilio: 200 OK <Response/> (empty TwiML — avoids A2P outbound SMS)
+```
+
+| Step | Component (`file :: method`) | What Happens Technically | LLM / DB / Frontend Effect |
+| --- | --- | --- | --- |
+| **1. Webhook & Auth Check** | `app/telephony/mms_routes.py :: inbound_mms()` → `process_inbound_photo()` | Validates MIME (`jpeg`/`png`/`webp`), `10 MB` size, `5 photos/claim` cap, and looks up live call via `ActiveCallRegistry.get_by_phone()`. If active call has `is_verified == False` (`GR-02`), rejects saving and prompts verification first. | Protects against unverified photo injection and oversized payloads. |
+| **2. `< 1s` Anti-Dead-Air Filler** | `app/telephony/mms_routes.py` → `LiveCallSession.send_text()` | Calls `session.cancel_silence()` and pushes `"Got your photo — give me just a second to take a look."` straight down the open `/ws` socket before Vision starts. | Eliminates awkward dead air while Vision analyzes the image. |
+| **3. `GR-03` Vision + Resilience** | `app/agent/vision_service.py :: GeminiVisionService.analyze_damage()` | Calls `gemini-4-hydrogen` (`thinking_budget=0`, strict `_RawVisionResponse` JSON schema) with a **12s timeout**; automatically retries on `gemini-3.1-flash-lite` if `gemini-4-hydrogen` returns `504 DEADLINE_EXCEEDED`, stamping `prohibited_claims_check="no_fault_no_cost_no_payout"` in Python. | Structurally impossible for Vision to return dollar repair estimates or fault verdicts. |
+| **4. Context Injection & SSE** | `app/telephony/mms_routes.py` + `claim_service.py :: invalidate_call_digests()` | Saves `PhotoEvidence`, invalidates stale `GR-04` digests, logs `GR-03 enforced`, appends photo JSON + Sarah's spoken summary to shared `session.state["history"]` (NO reset!), speaks summary over `/ws`, and publishes SSE `photo_attached`. | Dashboard renders the photo thumbnail (`GET /api/photos/{id}`) and damage tags in `< 500ms`; Sarah continues seamlessly on the next spoken turn. |
+
+---
+
+#### Q35: Technical Trace — Policy & Intake Guardrails (Duplicate `FR-14`, Lapsed Policy `FR-16`, Unauthorized Driver `FR-17`, Policy Q&A `GR-05`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Twilio as Twilio /ws
+    participant Graph as graph.py (_guardrail_router & _agent_node)
+    participant Reg as tool_registry.py
+    participant Svc as policy_service / claim_service / rag_service
+    participant DB as SQLite / Postgres
+
+    alt FR-17 Unauthorized Listed Driver (POL-90002)
+        Graph->>Svc: POLICY_LOAD -> load_or_provision_caller_policy() -> can_manage_claims=False
+        Graph->>DB: log GR-02 blocked + create_callback_request("not_authorized"), available_vehicles=[]
+        Graph-->>Twilio: forced_reply (refers to representative) + end_call=True
+    else FR-16 Lapsed Policy (POL-90001)
+        Reg->>Svc: record_incident_details -> evaluate_policy_in_force() -> policy_in_force=False
+        Reg->>DB: submit_verified_claim() -> status="coverage_review" (never approves/denies)
+        Graph-->>Twilio: Reads CLM-XXXX & notes licensed adjuster will review policy dates
+    else FR-14 Duplicate Accident
+        Graph->>Svc: DUPLICATE_CHECK -> find_potential_duplicates(policy_id, vehicle, +-1d, location)
+        Svc-->>Graph: Match found -> stage=DUPLICATE_CONFIRM -> surfaces existing CLM-XXXX
+        Twilio->>Reg: "Same accident" -> resolve_duplicate_claim("same_incident") -> WRAP_UP (0 duplicates!)
+    else GR-05 Policy & Coverage Q&A
+        Twilio->>Reg: "What's my deductible?" OR "Does it cover track racing?"
+        Reg->>Svc: get_policy_summary() (SQL) OR rag_service.search_policy_wording() (cosine >= 0.72)
+        Svc-->>Graph: Exact SQL "$500" OR "NO_MATCHING_CLAUSE" -> Sarah answers & resumes intake
+    end
+```
+
+| Use Case | Exact Trigger & Code Path (`file :: method`) | Deterministic Python / DB Behavior | Spoken & Dashboard Outcome |
+| --- | --- | --- | --- |
+| **Unauthorized Driver (`FR-17`)** | `graph.py :: _guardrail_router()` (`POLICY_LOAD`) → `policy_service.py :: load_or_provision_caller_policy()` | Checks `PolicyParticipant.can_manage_claims`. When `False` (`listed_driver`), clears `available_vehicles=[]`, logs `GR-02 blocked`, creates `CallbackRequest(reason="not_authorized")`, sets `stage=NOT_AUTHORIZED_CALLBACK` + `forced_reply` + `end_call=True`. | Zero policy/vehicle/claim details exposed; Dashboard **Callbacks** tab shows `not_authorized`. |
+| **Lapsed Policy (`FR-16`)** | `tool_registry.py :: _tool_record_incident_details()` → `policy_service.py :: evaluate_policy_in_force()` → `claim_service.py :: submit_verified_claim()` | Compares `incident_date` against `Policy.status`, `effective_date`, `expiration_date`, and `Vehicle.coverage_end_date`. If outside active range, sets `policy_in_force=False` and submits `Claim(status="coverage_review")`. | Sarah submits claim for adjuster date review without approving or denying coverage (`GR-03`). |
+| **Duplicate Accident (`FR-14`)** | `graph.py :: _guardrail_router()` (`DUPLICATE_CHECK`) → `claim_service.py :: find_potential_duplicates()` → `_tool_resolve_duplicate_claim()` | Matches non-draft claims on same `policy_id`, `vehicle_id`, `incident_date` (±1 day), and normalized location/type. Routes to `DUPLICATE_CONFIRM` before `CONFIRMATION_READBACK`. | Surfaces existing `CLM-XXXX`; if caller confirms `"same_incident"`, skips submission and routes to `WRAP_UP` (zero silent duplicates). |
+| **Grounded Policy Q&A (`GR-05`)** | `tool_registry.py :: _tool_get_policy_summary()` (SQL) & `_tool_search_policy_wording()` → `rag_service.py :: PolicyRAGService.search_policy_wording()` | Structured coverages/limits come straight from SQL (`policy_coverages`). Unstructured clauses batch-embed via `gemini-embedding-001`, filter `policy_id == verified OR NULL`, and enforce cosine `>= 0.72` (below floor returns `NO_MATCHING_CLAUSE`). Logs `GR-05` audit row. | Quotes exact `$500` deductible accurately; for unlisted questions (*"track racing"*), says *"not on file — your adjuster will confirm"* and seamlessly returns to intake. |
