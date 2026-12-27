@@ -61,6 +61,7 @@ from app.services.langsmith_service import (
     warm_langsmith_project_url,
 )
 from app.services.memory_service import MemoryService
+from app.services.policy_service import lookup_caller_preview_by_phone
 from app.services.telemetry_service import CallMetricsTracker, DashboardEventBus
 from app.telephony.call_registry import ActiveCallRegistry, LiveCallSession
 from app.telephony.mms_routes import build_mms_router
@@ -771,6 +772,21 @@ async def conversation_relay_ws(ws: WebSocket):
                 event_bus.publish("telemetry_updated", metrics.to_dict(ended=False))
 
             if live_session is not None:
+                # If a cold caller just verified & auto-provisioned a policy, refresh Adjuster screen-pop
+                if (
+                    call_state.get("is_verified")
+                    and call_state.get("policy_number")
+                    and not live_session.caller_preview.get("matched")
+                ):
+                    try:
+                        async with db.session() as sess:
+                            refreshed = await lookup_caller_preview_by_phone(sess, caller_phone)
+                        refreshed["memory_hints"] = list(
+                            live_session.caller_preview.get("memory_hints") or []
+                        )
+                        live_session.caller_preview = refreshed
+                    except Exception as exc:
+                        logger.warning("Failed refreshing caller screen-pop: %s", exc)
                 live_session.transcript.append(
                     {
                         "speaker": "sarah",
@@ -906,9 +922,23 @@ async def conversation_relay_ws(ws: WebSocket):
                 call_state = initial_call_state(call_sid, caller_phone)
                 call_state["history"] = [{"role": "assistant", "content": WELCOME_GREETING}]
 
-                # Non-blocking cross-call memory lookup (hard 1.5s timeout, NFR-04)
-                mem_hints = await memory.search_caller_memory(caller_phone, timeout_sec=1.5)
+                # Parallel non-blocking lookup at setup:
+                # 1) Mem0 cross-call memory (hard 1.5s timeout, NFR-04)
+                # 2) Read-only SQL ANI screen-pop for Adjuster Dashboard ONLY (never injected into Sarah's call_state!)
+                async def _fetch_screen_pop() -> dict[str, Any]:
+                    try:
+                        async with db.session() as sess:
+                            return await lookup_caller_preview_by_phone(sess, caller_phone)
+                    except Exception as exc:
+                        logger.warning("Caller preview lookup failed safely: %s", exc)
+                        return {"matched": False}
+
+                mem_hints, caller_preview = await asyncio.gather(
+                    memory.search_caller_memory(caller_phone, timeout_sec=1.5),
+                    _fetch_screen_pop(),
+                )
                 call_state["memory_context"] = mem_hints
+                caller_preview["memory_hints"] = list(mem_hints)
 
                 live_session = LiveCallSession(
                     call_sid=call_sid,
@@ -924,6 +954,7 @@ async def conversation_relay_ws(ws: WebSocket):
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                         }
                     ],
+                    caller_preview=caller_preview,
                 )
                 call_registry.register(live_session)
                 metrics = CallMetricsTracker(

@@ -1074,3 +1074,80 @@ def test_blank_demo_fallback_pin_has_no_hardcoded_backdoor(tmp_path: Path):
     assert res_last4.verified is True
 
 
+def test_setup_populates_adjuster_cti_screen_pop_while_keeping_gr02_locked(tmp_path: Path):
+    """On Twilio `setup`, Adjuster Dashboard receives read-only ANI screen-pop + Mem0 hints while Sarah stays GR-02 locked."""
+    from app.services.policy_service import load_or_provision_caller_policy
+
+    settings = _settings(tmp_path)
+    mem_svc = MemoryService(settings, local_store_path=tmp_path / "mem_pop.json")
+    phone = "+15554448888"
+
+    app.state.settings_override = settings
+    app.state.db = None
+    app.state.db_override = None
+    app.state.memory_override = mem_svc
+    app.state.call_registry = ActiveCallRegistry()
+    app.state.event_bus = DashboardEventBus()
+    app.state.llm_override = ScriptedLLM([[TurnEvent(kind="text", text="Okay.")]])
+
+    with TestClient(app) as client:
+        # Seed an existing policy, submitted claim CLM-1088, and Mem0 memory for `phone`
+        async def _seed_caller():
+            async with app.state.db.session() as sess:
+                ctx = await load_or_provision_caller_policy(sess, phone, holder_name="Priya")
+                sess.add(
+                    Claim(
+                        claim_id="claim-pop-1",
+                        claim_number="CLM-1088",
+                        policy_id=ctx["policy_id"],
+                        caller_phone=phone,
+                        call_sid="CA-OLD-1",
+                        status="in_review",
+                        incident_type="rear_end",
+                    )
+                )
+            await mem_svc.save_call_memory(
+                caller_phone=phone,
+                holder_name="Priya",
+                claim_number="CLM-1088",
+                vehicle_name="2023 Honda Accord",
+                verification_method="sms_otp",
+            )
+            return ctx["policy_number"]
+
+        pol_num = asyncio.run(_seed_caller())
+
+        # 1. Returning caller connects via /ws `setup` (NOT YET VERIFIED!)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "setup", "callSid": "CA-POP-LIVE", "from": phone})
+            # Poll briefly until setup registers active call
+            q = client.get("/api/claims").json()
+            assert len(q["active_calls"]) == 1
+            active = q["active_calls"][0]
+            assert active["is_verified"] is False
+            pv = active["caller_preview"]
+            assert pv["matched"] is True
+            assert pv["holder_name"] == "Priya"
+            assert pv["policy_number"] == pol_num
+            assert pv["policy_status"] == "active"
+            assert "2023 Honda Accord" in pv["vehicles"]
+            assert any(c["claim_number"] == "CLM-1088" for c in pv["claims"])
+            assert any("CLM-1088" in h for h in pv["memory_hints"])
+
+            # CRITICAL GR-02 CHECK: Sarah's own call_state MUST STILL HAVE ZERO POLICY DATA!
+            live_sess = app.state.call_registry.get_by_sid("CA-POP-LIVE")
+            assert live_sess is not None
+            assert live_sess.state["is_verified"] is False
+            assert live_sess.state["policy_id"] is None
+            assert live_sess.state["policy_number"] is None
+            assert live_sess.state["available_vehicles"] == []
+
+        # 2. Brand-new cold caller connects via /ws `setup` -> matched=False (NEVER auto-provisions pre-verify!)
+        with client.websocket_connect("/ws") as ws_new:
+            ws_new.send_json({"type": "setup", "callSid": "CA-POP-COLD", "from": "+15559997777"})
+            q2 = client.get("/api/claims").json()
+            cold = next(c for c in q2["active_calls"] if c["call_sid"] == "CA-POP-COLD")
+            assert cold["is_verified"] is False
+            assert cold["caller_preview"]["matched"] is False
+
+

@@ -27,10 +27,10 @@ from datetime import date
 import re
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Policy, PolicyCoverage, PolicyParticipant, Vehicle
+from app.db.models import Claim, Policy, PolicyCoverage, PolicyParticipant, Vehicle
 from app.db.seed import normalize_phone, provision_demo_policy_for_caller
 
 
@@ -249,3 +249,118 @@ def evaluate_policy_in_force(
                 f"({vehicle.coverage_end_date}).",
             )
     return True, "Policy and vehicle were active on the incident date."
+
+
+async def lookup_caller_preview_by_phone(
+    session: AsyncSession,
+    caller_phone: str,
+) -> dict[str, Any]:
+    """Read-only ANI screen-pop lookup for the Adjuster Dashboard on Twilio `setup`.
+
+    NEVER creates/provisions any DB rows and NEVER gets injected into Sarah's
+    `call_state` until `GR-02` verification succeeds.
+    """
+    normalized = normalize_phone(caller_phone)
+    empty_preview: dict[str, Any] = {
+        "matched": False,
+        "holder_name": None,
+        "policy_number": None,
+        "policy_status": None,
+        "effective_date": None,
+        "expiration_date": None,
+        "role": None,
+        "can_manage_claims": None,
+        "vehicles": [],
+        "coverages": [],
+        "claims": [],
+        "drafts": [],
+    }
+    if not normalized:
+        return empty_preview
+
+    participant = (
+        await session.execute(
+            select(PolicyParticipant).where(PolicyParticipant.caller_phone == normalized)
+        )
+    ).scalar_one_or_none()
+    if participant is None:
+        return empty_preview
+
+    policy = (
+        await session.execute(
+            select(Policy).where(Policy.policy_id == participant.policy_id)
+        )
+    ).scalar_one_or_none()
+    if policy is None:
+        return empty_preview
+
+    vehicles = list(
+        (
+            await session.execute(
+                select(Vehicle).where(
+                    Vehicle.policy_id == policy.policy_id, Vehicle.active.is_(True)
+                )
+            )
+        ).scalars().all()
+    )
+    coverages = list(
+        (
+            await session.execute(
+                select(PolicyCoverage).where(PolicyCoverage.policy_id == policy.policy_id)
+            )
+        ).scalars().all()
+    )
+    recent_claims = list(
+        (
+            await session.execute(
+                select(Claim)
+                .where(Claim.policy_id == policy.policy_id)
+                .order_by(desc(Claim.updated_at))
+                .limit(10)
+            )
+        ).scalars().all()
+    )
+
+    submitted_items: list[dict[str, Any]] = []
+    draft_items: list[dict[str, Any]] = []
+    for c in recent_claims:
+        entry = {
+            "claim_id": c.claim_id,
+            "claim_number": c.claim_number,
+            "status": c.status,
+            "incident_type": c.incident_type,
+            "incident_date": c.incident_date.isoformat() if c.incident_date else None,
+            "location": c.location,
+        }
+        if c.status == "draft":
+            draft_items.append(entry)
+        else:
+            submitted_items.append(entry)
+
+    key_cov_types = {"collision", "comprehensive", "rental", "roadside_towing"}
+    cov_summary = [
+        {
+            "coverage_type": cov.coverage_type,
+            "deductible_usd": cov.deductible_usd,
+            "per_day_limit_usd": cov.per_day_limit_usd,
+            "max_days": cov.max_days,
+            "limit_amount_usd": cov.limit_amount_usd,
+        }
+        for cov in coverages
+        if cov.included and cov.coverage_type in key_cov_types
+    ]
+
+    return {
+        "matched": True,
+        "holder_name": participant.holder_name,
+        "policy_number": policy.policy_number,
+        "policy_status": policy.status,
+        "effective_date": policy.effective_date.isoformat(),
+        "expiration_date": policy.expiration_date.isoformat(),
+        "role": participant.role,
+        "can_manage_claims": bool(participant.can_manage_claims),
+        "vehicles": [v.display_name for v in vehicles],
+        "coverages": cov_summary,
+        "claims": submitted_items[:5],
+        "drafts": draft_items[:3],
+    }

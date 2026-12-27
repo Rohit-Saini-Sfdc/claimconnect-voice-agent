@@ -80,6 +80,7 @@ class LiveCallSession:
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     transcript: list[dict[str, Any]] = field(default_factory=list)
     photos: list[dict[str, Any]] = field(default_factory=list)
+    caller_preview: dict[str, Any] = field(default_factory=dict)
 
     def to_dashboard_dict(self) -> dict[str, Any]:
         return {
@@ -94,6 +95,7 @@ class LiveCallSession:
             "policy_number": self.state.get("policy_number"),
             "selected_vehicle_name": self.state.get("selected_vehicle_name"),
             "intake_substeps": build_intake_substeps(self.state),
+            "caller_preview": dict(self.caller_preview),
             "photo_count": len(self.photos),
             "photos": list(self.photos[-5:]),
             "transcript": list(self.transcript[-16:]),
