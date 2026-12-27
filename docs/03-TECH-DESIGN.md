@@ -8,7 +8,7 @@
 | **Date** | `2026-12-26` |
 | **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4) & [02-SPECS.md](./02-SPECS.md) (v1.4) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Live on Railway (https://claimconnect-voice-agent-production.up.railway.app/) · **271/271** pytest tests + **19-case** guardrail evals |
+| **Status** | Live on Railway (https://claimconnect-voice-agent-production.up.railway.app/) · **273/273** pytest tests + **19-case** guardrail evals |
 
 ---
 
@@ -161,7 +161,7 @@ Each active call instantiates a `CallSession` stored in `ActiveCallRegistry` key
 
 | Twilio Event | Direction | Server Behavior |
 | --- | --- | --- |
-| `setup` | Twilio → FastAPI | Extract `callSid`, `from`, `to`. Register in `ActiveCallRegistry`. Run fast parallel lookup: Postgres (existing policy/draft/claims) + Mem0 (hard 1.5s timeout). Broadcast `call_started` SSE event to Dashboard. |
+| `setup` | Twilio → FastAPI | Extract `callSid`, `from`, `to`. Run fast parallel lookup (`asyncio.gather`): read-only SQL ANI screen-pop (`lookup_caller_preview_by_phone`) + Mem0 cross-call memory (hard 1.5s timeout). Store screen-pop **strictly** on `LiveCallSession.caller_preview` for the Adjuster Dashboard (never injected into Sarah's `call_state` until `GR-02` passes!). Register in `ActiveCallRegistry` and broadcast `call_started` SSE event. |
 | `prompt` | Twilio → FastAPI | Reset silence timer. Ignore empty/whitespace noise. Cancel any stale turn task. Launch `asyncio.Task` running LangGraph + streaming response tokens to Twilio as `{"type": "text", "token": chunk, "last": false}` and final `{"type": "text", "token": "", "last": true}`. Record TTFT & tokens in `TelemetryCollector`. |
 | `dtmf` | Twilio → FastAPI | Buffer keypad digits during `IDENTITY_VERIFICATION` (submit automatically on `#`, 4/6 digits, or 2s inter-digit timeout) and feed into `verify_caller` tool seamlessly. |
 | `interrupt` | Twilio → FastAPI | Immediately `cancel()` active streaming task (`CancelledError` handled cleanly). Because `graph.py` commits durable stage/intent/OTP/tool deltas via `_state_commit_var` (`on_state_commit`) **before** streaming TTS tokens, mid-sentence barge-in never rolls back state transitions! Truncates last stored assistant message to `utteranceUntilInterrupt` and increments `responses_interrupted`. |
@@ -484,7 +484,7 @@ Served directly from FastAPI at `GET /` (zero separate frontend deploy required)
 | `/` | `GET` | Serves `app/static/dashboard.html` (Judge Quick-Start Strip + Live Call Monitor with Intake Sub-Stages & auto-pinned transcript + Claims/Drafts Queue + Evidence & Guardrail Inspector + Collapsible Call Telemetry with `Selected Call \| All Calls` toggle) |
 | `/api/config` | `GET` | Public hotline number & fallback PIN (masked when `PUBLIC_HIDE_DEMO_CREDENTIALS=true`), access-gate status, active provider/models, and live active calls snapshot |
 | `/api/events/stream` | `GET` (SSE) | Pushes real-time JSON events (`call_started`, `stage_changed`, `transcript`, `photo_attached`, `claim_created`, `claim_updated`, `telemetry_updated`, `call_ended`) in `< 500ms` |
-| `/api/claims` | `GET` | Returns submitted claims, dropped drafts, escalations/callbacks, and live active calls (including 6-step `intake_substeps`) |
+| `/api/claims` | `GET` | Returns submitted claims, dropped drafts, escalations/callbacks, and live active calls (including 6-step `intake_substeps` and read-only Adjuster `caller_preview` CTI screen-pop) |
 | `/api/claims/{claim_id}` | `GET` | Returns full claim details, policy coverages/limits, attached `PhotoEvidence` items, and `GuardrailAuditEvent` timeline |
 | `/api/claims/{claim_id}/status` | `PATCH` | **1-Click Adjuster Status Update (`DR-05`):** validates status enum (`submitted`, `coverage_review`, `in_review`, `approved`, `needs_info`, `closed`), updates DB immediately, broadcasts `claim_updated` SSE event |
 | `/api/photos/{photo_id}` | `GET` | Streams stored MMS damage photo thumbnail/image to the dashboard |

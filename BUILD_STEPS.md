@@ -135,7 +135,9 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
   - Upgraded `DR-07` Call Telemetry with `claim_number`/`call_outcome` badges, `total_responses` (`completed + interrupted`), local Started time, claim-click sync, and **`Selected Call | All Calls (N)`** toggle (`914c921`).
   - Fixed Python 3.12 Docker `Any` annotation import in `app/main.py` and added an automated AST Python 3.12 compatibility guard test (`82b9610`).
   - Eliminated duplicate SMS OTPs by omitting `send_verification_otp` once `otp_sent=True` and adding a Python idempotency guard (`74a04f6`).
-  - Verified live production end-to-end (Call #1 `CLM-1001`, Safety Escalation, Call #2 live `In Review` status + deductible/rental SQL Q&A + prompt-injection blocks) and **267/267 automated pytest tests passing**.
+  - Added judge-only hotline protection (`CALLER_ACCESS_CODE` pre-answer DTMF gate, `BYPASS_ACCESS_CODE_PHONES`, `MAX_DAILY_CALLS`, `MAX_CALL_DURATION_SEC`, `PUBLIC_HIDE_DEMO_CREDENTIALS`, `CALLS_ENABLED` kill switch) and scrubbed all real hotline/PIN values from Git & docs (`b8a12f6`, `57ef777`).
+  - Added read-only **Adjuster CTI Caller Screen-Pop** on Twilio `setup` (`lookup_caller_preview_by_phone` + Mem0 in parallel on `LiveCallSession.caller_preview`, keeping Sarah's `call_state` strictly `GR-02` locked) (`f698db1`).
+  - Verified live production end-to-end (Call #1 `CLM-1001`, Safety Escalation, Call #2 live `In Review` status + deductible/rental SQL Q&A + prompt-injection blocks) and **273/273 automated pytest tests passing**.
 - [ ] **5.4 — Redeem `$25` Twilio Hackathon Promo Code (After Jan 5, 2027):** Upgrade off Twilio Trial so judges dialing cold never hear the Twilio trial banner.
 
 ---
