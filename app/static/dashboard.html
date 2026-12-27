@@ -424,8 +424,12 @@
         <span class="tab-pill" id="nav-live-pill">0 active</span>
       </button>
       <button class="main-tab-btn" id="nav-tab-claims" role="tab" aria-selected="false" onclick="setMainTab('claims')">
-        <span>Claims, Evidence &amp; Telemetry</span>
+        <span>Claims &amp; Evidence</span>
         <span class="tab-pill" id="nav-claims-pill">0 claims</span>
+      </button>
+      <button class="main-tab-btn" id="nav-tab-telemetry" role="tab" aria-selected="false" onclick="setMainTab('telemetry')">
+        <span>Call Telemetry &amp; Cost</span>
+        <span class="tab-pill" id="nav-tel-pill">0 calls</span>
       </button>
     </div>
 
@@ -448,7 +452,7 @@
       </div>
     </div>
 
-    <!-- WORKSPACE TAB 2: Claims Queue, Claim Evidence Inspector & Call Telemetry -->
+    <!-- WORKSPACE TAB 2: Claims Queue & Claim Evidence Inspector -->
     <div class="workspace-pane" id="pane-claims">
       <div class="grid">
         <!-- LEFT COLUMN: Claims, Drafts & Safety Queue (DR-02) -->
@@ -469,7 +473,7 @@
           </div>
         </div>
 
-        <!-- RIGHT COLUMN: Claim Evidence, Policy & Guardrail Inspector + Telemetry -->
+        <!-- RIGHT COLUMN: Claim Evidence, Policy & Guardrail Inspector -->
         <div>
           <div class="card">
             <div class="card-header">
@@ -480,19 +484,22 @@
               <div class="empty">Select a submitted claim or dropped draft on the left to view incident details, policy coverages, MMS damage photos, guardrail audit timeline, and 1-click adjuster status controls.</div>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
 
-          <!-- DR-07: Collapsible Live Call Telemetry & Cost Analytics -->
-          <div class="card">
-            <details class="telemetry" id="telemetry-panel">
-              <summary>
-                <span>Live Call Telemetry &amp; Estimated Cost Analytics (DR-07)</span>
-                <span class="subtext">Click to expand · Estimates only, not a billing statement</span>
-              </summary>
-              <div id="telemetry-body" style="margin-top:10px;">
-                <div class="empty">No call telemetry recorded yet.</div>
-              </div>
-            </details>
+    <!-- WORKSPACE TAB 3: Full-Width Call Telemetry & Cost Analytics (DR-07) -->
+    <div class="workspace-pane" id="pane-telemetry">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <span class="card-title">Live Call Telemetry &amp; Estimated Cost Analytics (DR-07)</span>
+            <span class="subtext" style="margin-left:8px;">Estimates only, not a billing statement</span>
           </div>
+          <button class="btn" onclick="loadTelemetry()" style="padding:4px 10px;font-size:0.74rem;">Refresh</button>
+        </div>
+        <div id="telemetry-body">
+          <div class="empty">No call telemetry recorded yet.</div>
         </div>
       </div>
     </div>
@@ -507,18 +514,26 @@
     let queueData = { submitted_claims: [], drafts: [], callbacks: [], active_calls: [] };
 
     function setMainTab(tab) {
-      mainTab = tab === 'claims' ? 'claims' : 'live';
-      document.getElementById('nav-tab-live').classList.toggle('active', mainTab === 'live');
-      document.getElementById('nav-tab-live').setAttribute('aria-selected', String(mainTab === 'live'));
-      document.getElementById('nav-tab-claims').classList.toggle('active', mainTab === 'claims');
-      document.getElementById('nav-tab-claims').setAttribute('aria-selected', String(mainTab === 'claims'));
-      document.getElementById('pane-live').classList.toggle('active', mainTab === 'live');
-      document.getElementById('pane-claims').classList.toggle('active', mainTab === 'claims');
+      mainTab = ['live', 'claims', 'telemetry'].includes(tab) ? tab : 'live';
+      ['live', 'claims', 'telemetry'].forEach(t => {
+        document.getElementById('nav-tab-' + t).classList.toggle('active', mainTab === t);
+        document.getElementById('nav-tab-' + t).setAttribute('aria-selected', String(mainTab === t));
+        document.getElementById('pane-' + t).classList.toggle('active', mainTab === t);
+      });
     }
 
     function openClaimFromScreenPop(claimId) {
       setMainTab('claims');
       inspectClaim(claimId, { syncTelemetry: true });
+    }
+
+    function openTelemetryForCall(callSid) {
+      if (callSid) {
+        selectedTelemetrySid = callSid;
+        telemetryViewMode = 'selected';
+      }
+      setMainTab('telemetry');
+      renderTelemetry(latestTelemetryRows);
     }
 
     const STAGES_ORDER = ['SAFETY_TRIAGE', 'IDENTITY_VERIFICATION', 'VEHICLE_SELECTION', 'INCIDENT_INTAKE', 'EVIDENCE_COLLECTION', 'CONFIRMATION_READBACK', 'WRAP_UP'];
@@ -568,7 +583,10 @@
         box.innerHTML = `<div class="empty" style="padding:36px 12px;">
           <div style="font-size:0.95rem;color:var(--text);margin-bottom:6px;">No active phone call right now</div>
           <div>Dial the hotline to watch live conversation turns, Intake sub-stages, Adjuster CTI Caller Screen-Pop, and mid-call MMS photos appear here in full width.</div>
-          <div style="margin-top:14px;"><button class="btn" onclick="setMainTab('claims')">View Submitted Claims, Evidence &amp; Telemetry →</button></div>
+          <div style="margin-top:14px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+            <button class="btn" onclick="setMainTab('claims')">View Claims &amp; Evidence →</button>
+            <button class="btn" onclick="setMainTab('telemetry')">View Call Telemetry &amp; Cost →</button>
+          </div>
         </div>`;
         return;
       }
@@ -811,7 +829,8 @@
       document.getElementById('inspector-body').innerHTML = `
         <div class="row-top" style="margin-bottom:6px;">
           <div style="font-size:1.1rem;font-weight:800;">${esc(c.claim_number || 'UNSUBMITTED DRAFT')}</div>
-          <div style="display:flex;gap:8px;align-items:center;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            ${c.call_sid ? `<button class="btn" style="padding:3px 9px;font-size:0.72rem;" onclick="openTelemetryForCall('${esc(c.call_sid)}')">Call Telemetry →</button>` : ''}
             ${smsLabel}
             <span class="${badgeClass(c.status)}">${esc(c.status.replace('_', ' '))}</span>
           </div>
@@ -907,6 +926,11 @@
 
     function renderTelemetry(rows) {
       latestTelemetryRows = rows || [];
+      const navTelPill = document.getElementById('nav-tel-pill');
+      if (navTelPill) {
+        const n = latestTelemetryRows.length;
+        navTelPill.textContent = n + (n === 1 ? ' call' : ' calls');
+      }
       const box = document.getElementById('telemetry-body');
       if (!latestTelemetryRows.length) {
         box.innerHTML = '<div class="empty">No call telemetry recorded yet.</div>';
