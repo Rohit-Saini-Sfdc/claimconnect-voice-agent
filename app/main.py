@@ -56,6 +56,7 @@ from app.services.langsmith_service import (
     build_langsmith_trace_url,
     configure_langsmith_env,
     is_langsmith_enabled,
+    warm_langsmith_project_url,
 )
 from app.services.memory_service import MemoryService
 from app.services.telemetry_service import CallMetricsTracker, DashboardEventBus
@@ -174,6 +175,8 @@ def _get_event_bus() -> DashboardEventBus:
 async def lifespan(_app: FastAPI):
     settings = _get_settings()
     ls_active = configure_langsmith_env(settings)
+    if ls_active:
+        await warm_langsmith_project_url(settings)
     db = await _ensure_db(settings)
     _get_call_registry()
     _get_event_bus()

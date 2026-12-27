@@ -29,6 +29,43 @@ from typing import Any
 from app.agent.state import ClaimAgentState
 from app.db.seed import mask_phone, normalize_phone
 
+INTAKE_SUBSTEP_FIELDS: tuple[tuple[str, str], ...] = (
+    ("incident_date", "When"),
+    ("incident_time", "Time"),
+    ("location", "Where"),
+    ("description", "What Happened"),
+    ("other_driver_involved", "Other Driver"),
+    ("vehicle_drivable", "Drivable?"),
+)
+
+
+def build_intake_substeps(state: ClaimAgentState) -> list[dict[str, Any]]:
+    """Compute live per-field sub-stage progress for the Dashboard Intake row."""
+    stage = state.get("stage", "GREETING_AND_INTENT")
+    in_intake = stage == "INCIDENT_INTAKE"
+    found_active = False
+    substeps: list[dict[str, Any]] = []
+    for key, label in INTAKE_SUBSTEP_FIELDS:
+        val = state.get(key)
+        filled = val is not None and (not isinstance(val, str) or bool(val.strip()))
+        if filled:
+            status = "done"
+        elif in_intake and not found_active:
+            status = "active"
+            found_active = True
+        else:
+            status = "pending"
+        preview = None
+        if filled:
+            if isinstance(val, bool):
+                preview = "Yes" if val else "No"
+            else:
+                preview = str(val).strip()[:48]
+        substeps.append(
+            {"key": key, "label": label, "status": status, "preview": preview}
+        )
+    return substeps
+
 
 @dataclass
 class LiveCallSession:
@@ -56,6 +93,7 @@ class LiveCallSession:
             "holder_name": self.state.get("holder_name"),
             "policy_number": self.state.get("policy_number"),
             "selected_vehicle_name": self.state.get("selected_vehicle_name"),
+            "intake_substeps": build_intake_substeps(self.state),
             "photo_count": len(self.photos),
             "photos": list(self.photos[-5:]),
             "transcript": list(self.transcript[-16:]),

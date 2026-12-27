@@ -46,6 +46,12 @@ from app.db.models import (
     Vehicle,
 )
 from app.db.seed import mask_phone
+from app.services.langsmith_service import (
+    get_cached_project_url,
+    is_langsmith_enabled,
+    normalize_langsmith_trace_url,
+    warm_langsmith_project_url,
+)
 from app.services.telemetry_service import list_recent_telemetry
 from app.telephony.mms_routes import process_inbound_photo
 
@@ -404,8 +410,14 @@ def build_dashboard_router(
     @router.get("/api/telemetry")
     async def get_telemetry():
         settings = get_settings()
+        if is_langsmith_enabled(settings) and not get_cached_project_url(settings):
+            await warm_langsmith_project_url(settings)
         db = await ensure_db(settings)
         rows = await list_recent_telemetry(db, limit=25)
+        for row in rows:
+            row["langsmith_run_url"] = normalize_langsmith_trace_url(
+                settings, row.get("langsmith_run_url")
+            )
         return {"telemetry": rows}
 
     return router

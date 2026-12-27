@@ -659,3 +659,30 @@ def test_mid_call_plain_sms_without_photo_nudges_active_caller(tmp_path: Path):
         assert any("didn't see a photo attached" in t["text"] for t in session.transcript)
 
 
+def test_live_call_dashboard_dict_tracks_intake_substages():
+    """Verify LiveCallSession.to_dashboard_dict() exposes sequential Intake sub-stages (When/Time/Where/...)."""
+    st = initial_call_state("CA-SUB-1", "+15557778888")
+    st["stage"] = ClaimStage.INCIDENT_INTAKE.value
+    st["incident_date"] = "2026-12-26"
+    st["incident_time"] = "11:00 AM"
+
+    session = LiveCallSession(
+        call_sid="CA-SUB-1",
+        caller_phone="+15557778888",
+        state=st,
+        send_text=AsyncMock(),
+        cancel_silence=lambda: None,
+        arm_silence=lambda _w, _t: None,
+    )
+    payload = session.to_dashboard_dict()
+    subs = {s["label"]: s["status"] for s in payload["intake_substeps"]}
+    assert subs == {
+        "When": "done",
+        "Time": "done",
+        "Where": "active",
+        "What Happened": "pending",
+        "Other Driver": "pending",
+        "Drivable?": "pending",
+    }
+
+

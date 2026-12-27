@@ -30,8 +30,11 @@ from app.config import load_settings
 from app.services.langsmith_service import (
     build_langsmith_run_config,
     build_langsmith_trace_url,
+    clear_cached_project_urls,
     configure_langsmith_env,
     is_langsmith_enabled,
+    normalize_langsmith_trace_url,
+    set_cached_project_url,
 )
 from evals.dataset import EVAL_DATASET, list_eval_ids
 from evals.evaluators import (
@@ -115,6 +118,27 @@ def test_langsmith_service_disabled_and_enabled_paths(monkeypatch):
 
     eu_cfg = replace(enabled_cfg, langsmith_endpoint="https://eu.api.smith.langchain.com")
     assert build_langsmith_trace_url(eu_cfg, rid) == f"https://eu.smith.langchain.com/r/{rid}"
+
+    # When org-scoped project URL is cached, trace links open the LangSmith project trace peek UI directly
+    proj_url = "https://smith.langchain.com/o/org-123/projects/p/proj-456"
+    try:
+        set_cached_project_url(enabled_cfg, proj_url)
+        expected_peek = f"{proj_url}?peek={rid}&peeked_trace={rid}"
+        assert build_langsmith_trace_url(enabled_cfg, rid) == expected_peek
+        assert normalize_langsmith_trace_url(enabled_cfg, f"https://smith.langchain.com/r/{rid}") == expected_peek
+    finally:
+        clear_cached_project_urls()
+        for key in (
+            "LANGSMITH_TRACING",
+            "LANGCHAIN_TRACING_V2",
+            "LANGSMITH_API_KEY",
+            "LANGCHAIN_API_KEY",
+            "LANGSMITH_PROJECT",
+            "LANGCHAIN_PROJECT",
+            "LANGSMITH_ENDPOINT",
+            "LANGCHAIN_ENDPOINT",
+        ):
+            monkeypatch.delenv(key, raising=False)
 
 
 def test_langsmith_evaluators_and_health_flag():

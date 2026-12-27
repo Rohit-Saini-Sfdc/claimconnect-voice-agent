@@ -125,6 +125,25 @@
     .step-chip.done {
       background: rgba(34,197,94,0.16); color: #86efac; border-color: rgba(34,197,94,0.4);
     }
+    .sub-stepper {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+      margin: -4px 0 12px; padding: 6px 8px;
+      background: rgba(15,23,42,0.75); border: 1px dashed var(--border); border-radius: 8px;
+    }
+    .sub-stepper-label {
+      font-size: 0.67rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.05em; color: var(--muted); margin-right: 4px;
+    }
+    .sub-chip {
+      font-size: 0.68rem; padding: 2px 8px; border-radius: 999px;
+      background: var(--panel-alt); color: var(--muted); border: 1px solid var(--border);
+    }
+    .sub-chip.active {
+      background: rgba(56,189,248,0.22); color: #bae6fd; border-color: var(--accent); font-weight: 700;
+    }
+    .sub-chip.done {
+      background: rgba(34,197,94,0.15); color: #86efac; border-color: rgba(34,197,94,0.38);
+    }
 
     /* Live Transcript */
     .transcript {
@@ -406,6 +425,18 @@
           const cls = st === c.stage ? 'step-chip active' : (curIdx > idx ? 'step-chip done' : 'step-chip');
           return `<span class="${cls}">${STAGE_LABELS[st]}</span>`;
         }).join('');
+        const substeps = c.intake_substeps || [];
+        const showSubsteps = c.stage === 'INCIDENT_INTAKE' || substeps.some(s => s.status === 'done');
+        const subChips = showSubsteps ? `
+          <div class="sub-stepper">
+            <span class="sub-stepper-label">Intake:</span>
+            ${substeps.map(s => {
+              const cls = s.status === 'active' ? 'sub-chip active' : (s.status === 'done' ? 'sub-chip done' : 'sub-chip');
+              const prefix = s.status === 'done' ? '✓ ' : (s.status === 'active' ? '● ' : '');
+              const tip = s.preview ? ` title="${esc(s.preview)}"` : '';
+              return `<span class="${cls}"${tip}>${prefix}${esc(s.label)}</span>`;
+            }).join('')}
+          </div>` : '';
         const authBadge = c.is_verified
           ? `<span class="badge b-approved">Verified (${esc(c.verification_method)})</span>`
           : `<span class="badge b-draft">Unverified</span>`;
@@ -427,6 +458,7 @@
             </div>
             <div class="subtext">${c.policy_number ? 'Policy ' + esc(c.policy_number) : 'Policy pending verification'}${c.selected_vehicle_name ? ' · ' + esc(c.selected_vehicle_name) : ''} · Photos: ${c.photo_count || 0}</div>
             <div class="stepper">${chips}</div>
+            ${subChips}
             ${thumbs ? `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">${thumbs}</div>` : ''}
             <div class="transcript" data-call-sid="${esc(c.call_sid)}" data-msg-count="${transcriptList.length}">${msgs}</div>
           </div>`;
