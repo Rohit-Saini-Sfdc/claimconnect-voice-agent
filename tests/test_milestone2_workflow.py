@@ -917,4 +917,68 @@ def test_barge_in_cancellation_preserves_committed_stage_and_otp_state(tmp_path:
     asyncio.run(_run())
 
 
+def test_existing_claim_auto_otp_never_sends_duplicate_sms(tmp_path: Path):
+    """Auto-OTP in _guardrail_router omits send_verification_otp from LLM tools and guards against duplicate sends."""
+    from unittest.mock import AsyncMock
+    from app.services.verification_service import SendOtpResult
+
+    seen_tool_names: list[list[str]] = []
+
+    class _RecordingLLM:
+        provider = "mock"
+        model = "record-tools"
+
+        async def stream_turn(self, messages, system_prompt, tools=None):
+            seen_tool_names.append([t.name for t in (tools or [])])
+            yield TurnEvent(
+                kind="text",
+                text="I texted a six-digit verification code to your phone. Could you share it with me?",
+            )
+
+        async def stream_reply(self, messages, system_prompt):
+            yield "ok"
+
+    async def _run():
+        from dataclasses import replace
+
+        db, settings = await _init_db(tmp_path)
+        settings_verify = replace(
+            settings,
+            twilio_account_sid="AC_FAKE",
+            twilio_auth_token="TOKEN_FAKE",
+            twilio_verify_service_sid="VA_FAKE",
+        )
+        try:
+            orch = ClaimWorkflowOrchestrator(db=db, llm=_RecordingLLM(), settings=settings_verify)
+            mock_send = AsyncMock(
+                return_value=SendOtpResult(channel="sms", sent=True, note="Sent via Twilio Verify")
+            )
+            orch.registry.verifier.send_otp = mock_send  # type: ignore[method-assign]
+
+            st = initial_call_state("CA-SINGLE-OTP", "+15551110099")
+            # Before OTP is sent, IDENTITY_VERIFICATION includes send_verification_otp
+            st_pre = dict(st, stage=ClaimStage.IDENTITY_VERIFICATION.value, otp_sent=False)
+            assert "send_verification_otp" in {t.name for t in allowed_tools_for_state(st_pre)}  # type: ignore[arg-type]
+
+            # Turn 1: "Existing." -> router sends OTP #1 once; LLM MUST NOT receive send_verification_otp
+            st = await orch.run_turn(st, "Existing.")
+            assert st["stage"] == ClaimStage.IDENTITY_VERIFICATION.value
+            assert st["otp_sent"] is True
+            assert mock_send.await_count == 1
+            assert seen_tool_names and "send_verification_otp" not in seen_tool_names[0]
+            assert "verify_caller_code" in seen_tool_names[0]
+
+            # Defense-in-depth: direct call to _tool_send_verification_otp while otp_sent=True does NOT re-send
+            res, _upd = await orch.registry._tool_send_verification_otp(
+                {}, st, call_sid="CA-SINGLE-OTP", caller_phone="+15551110099"
+            )
+            assert res["already_sent"] is True
+            assert mock_send.await_count == 1
+        finally:
+            await db.dispose()
+
+    asyncio.run(_run())
+
+
+
 

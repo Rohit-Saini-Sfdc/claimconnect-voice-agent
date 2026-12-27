@@ -276,7 +276,10 @@ def allowed_tools_for_state(state: ClaimAgentState) -> list[ToolSpec]:
     # GR-02: Unverified callers NEVER receive policy, RAG, vehicle, draft, status, or submit tools!
     if not state.get("is_verified", False):
         if stage == ClaimStage.IDENTITY_VERIFICATION.value:
-            return [ALL_TOOL_SPECS[n] for n in (*ALWAYS_SAFE_TOOLS, *UNVERIFIED_TOOLS)]
+            names_unverified = [*ALWAYS_SAFE_TOOLS, "verify_caller_code"]
+            if not state.get("otp_sent", False):
+                names_unverified.insert(1, "send_verification_otp")
+            return [ALL_TOOL_SPECS[n] for n in names_unverified]
         if stage == ClaimStage.SAFETY_TRIAGE.value:
             return [ALL_TOOL_SPECS[n] for n in SAFETY_TRIAGE_TOOLS]
         if stage == ClaimStage.GREETING_AND_INTENT.value:
@@ -478,6 +481,18 @@ class StageGatedToolRegistry:
     async def _tool_send_verification_otp(
         self, args: dict[str, Any], state: ClaimAgentState, *, call_sid: str, caller_phone: str
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if state.get("otp_sent", False):
+            return (
+                {
+                    "ok": True,
+                    "channel": "sms",
+                    "sent": True,
+                    "already_sent": True,
+                    "note": "A verification code was already texted on this call — do not resend automatically.",
+                    "demo_pin_hint": "Callers can say or press their 4-digit fallback PIN if SMS is unavailable.",
+                },
+                {"otp_sent": True},
+            )
         res = await self.verifier.send_otp(caller_phone)
         return (
             {

@@ -318,7 +318,8 @@ def _stage_directive_for(
             )
         if state.get("otp_sent", False) and attempts == 0:
             return (
-                "A 6-digit SMS verification code was just texted to the caller's phone. "
+                "A 6-digit SMS verification code was ALREADY texted to the caller's phone. "
+                "Do NOT call send_verification_otp or send another code. "
                 "Warmly express relief if they just confirmed everyone is safe, let them know you texted a quick "
                 "verification code to their phone, and ask them to share that code (or their 4-digit fallback PIN). "
                 "Ask ONLY this verification question — NEVER ask for a policy number or phone number, and do NOT disclose any policy or claim info."
