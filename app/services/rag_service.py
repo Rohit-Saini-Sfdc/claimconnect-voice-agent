@@ -8,7 +8,7 @@ Purpose:
 
 Entry Point(s):
     - `PolicyRAGService(settings).search_policy_wording(session, policy_id, query)`:
-      Returns grounded matching clauses or `NO_MATCHING_CLAUSE` so Sarah never invents
+      Returns grounded matching clauses or `NO_MATCHING_CLAUSE` so Elena never invents
       policy terms.
 
 Important Classes & Functions:

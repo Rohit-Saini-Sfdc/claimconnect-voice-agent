@@ -315,7 +315,7 @@ async def process_inbound_photo(
         )
         session.transcript.append(
             {
-                "speaker": "sarah",
+                "speaker": "elena",
                 "text": spoken_reply,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
@@ -401,7 +401,7 @@ def build_mms_router(
                 )
                 active_session.transcript.append(
                     {
-                        "speaker": "sarah",
+                        "speaker": "elena",
                         "text": nudge,
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                     }

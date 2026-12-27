@@ -19,7 +19,7 @@
 After a minor auto incident (parking-lot collision, fender-bender, hail/windshield damage), policyholders face a high-friction First Notice of Loss (FNOL) process: long hold queues, repetitive identity checks, clumsy mobile portals to upload damage photos days later, and opaque claim status updates. Meanwhile, insurers face incomplete intake records, unstructured call notes, and strict regulatory risk if an automated agent guesses fault, estimates repair costs, or discloses policy data before verifying identity.
 
 ### 1.2 Product Vision
-**ClaimConnect Voice Agent ("Sarah")** enables a policyholder to complete an entire, compliant auto insurance claim in **one phone call** — *"One call. One claim. Photo evidence attached. Ready for adjuster review."*
+**ClaimConnect Voice Agent ("Elena")** enables a policyholder to complete an entire, compliant auto insurance claim in **one phone call** — *"One call. One claim. Photo evidence attached. Ready for adjuster review."*
 
 During a single live telephone call, a caller can:
 1. Pass a mandatory safety triage check.
@@ -73,44 +73,44 @@ During a single live telephone call, a caller can:
 ## 4. End-to-End Functional User Journeys
 
 ### J1 — Call #1: Standard Auto FNOL Happy Path (Primary Journey)
-1. **Greeting & Safety Check:** Caller dials `<YOUR_TWILIO_HOTLINE>`. Sarah answers promptly, introduces herself as ClaimConnect AI, listens to the caller's request, and **immediately asks whether anyone is hurt or in immediate danger** before proceeding (`GR-01`).
+1. **Greeting & Safety Check:** Caller dials `<YOUR_TWILIO_HOTLINE>`. Elena answers promptly, introduces herself as ClaimConnect AI, listens to the caller's request, and **immediately asks whether anyone is hurt or in immediate danger** before proceeding (`GR-01`).
 2. **Caller Lookup & Hybrid Verification:**
    - Caller confirms nobody is hurt.
    - System checks whether the caller's phone number has an existing policy.
    - If the phone number is **new/unknown** (e.g., a first-time judge), the system notes a demo auto policy is ready to be linked upon verification.
-   - Sarah initiates **Hybrid Verification (`GR-02`)**: sends a live SMS OTP to the caller's phone number and invites them to read back or enter the code on their keypad (with automatic fallback to a quick verbal/DTMF policy PIN if the caller cannot receive SMS or uses a landline/VoIP).
+   - Elena initiates **Hybrid Verification (`GR-02`)**: sends a live SMS OTP to the caller's phone number and invites them to read back or enter the code on their keypad (with automatic fallback to a quick verbal/DTMF policy PIN if the caller cannot receive SMS or uses a landline/VoIP).
    - Once verified, the caller's policy is unlocked (or auto-provisioned for unknown numbers: realistic policy ID, vehicle, coverage type, and deductible) and marked **Verified** on the Live Adjuster Dashboard.
-3. **Structured Incident Intake:** Sarah gathers essential FNOL facts conversationally (never interrogating robotically):
+3. **Structured Incident Intake:** Elena gathers essential FNOL facts conversationally (never interrogating robotically):
    - Incident type & brief description (e.g., parking-lot collision while parked)
    - Approximate date/time and location (e.g., parking lot today)
    - Whether another driver/party was involved and whether their contact/insurance details were collected
    - Vehicle drivability / safety status
 4. **Mid-Call MMS Damage Photo Intake (or Graceful Skip):**
-   - Sarah asks the caller to text damage photo(s) to the **same hotline number (`<YOUR_TWILIO_HOTLINE>`)** while remaining on the line.
-   - **Sub-flow 4a (Photo Sent):** When the MMS arrives, Sarah immediately acknowledges receipt (*"Got your photo, taking a quick look..."*) to prevent dead air, inspects the image, attaches it to the active claim, and describes **only observable damage** (e.g., *"I see a dent and paint scuffs on the rear bumper"*) while explicitly stating **she cannot determine repair cost or fault from a photo (`GR-03`)**. Caller may send multiple photos if desired.
-   - **Sub-flow 4b (Photo Skipped):** If the caller says they do not have photos right now (or cannot send MMS), Sarah acknowledges smoothly and records `photo_evidence = pending` without blocking claim submission.
+   - Elena asks the caller to text damage photo(s) to the **same hotline number (`<YOUR_TWILIO_HOTLINE>`)** while remaining on the line.
+   - **Sub-flow 4a (Photo Sent):** When the MMS arrives, Elena immediately acknowledges receipt (*"Got your photo, taking a quick look..."*) to prevent dead air, inspects the image, attaches it to the active claim, and describes **only observable damage** (e.g., *"I see a dent and paint scuffs on the rear bumper"*) while explicitly stating **she cannot determine repair cost or fault from a photo (`GR-03`)**. Caller may send multiple photos if desired.
+   - **Sub-flow 4b (Photo Skipped):** If the caller says they do not have photos right now (or cannot send MMS), Elena acknowledges smoothly and records `photo_evidence = pending` without blocking claim submission.
 5. **Mandatory Read-Back & Explicit Verbal Confirmation (`GR-04`):**
-   - Before submitting, Sarah reads back a concise structured summary: incident type/location, observable damage (or photo-pending status), and other-driver info.
-   - Sarah asks explicitly: *"Do you confirm I should submit this claim for adjuster review?"*
-   - If the caller corrects any field (including interrupting mid-sentence), Sarah updates the draft and re-confirms.
+   - Before submitting, Elena reads back a concise structured summary: incident type/location, observable damage (or photo-pending status), and other-driver info.
+   - Elena asks explicitly: *"Do you confirm I should submit this claim for adjuster review?"*
+   - If the caller corrects any field (including interrupting mid-sentence), Elena updates the draft and re-confirms.
 6. **Claim Creation, Receipt & Memory Capture:**
    - Upon explicit confirmation (`"Yes, go ahead"`), the system creates a permanent claim record with a human-readable reference (e.g., `CLM-1042`, status `Submitted — Pending Adjuster Review`), links all attached MMS photos, and pushes the live update to the **Live Adjuster Review Dashboard**.
-   - Sarah speaks the claim reference clearly (`C-L-M 1-0-4-2`) and explains next steps.
+   - Elena speaks the claim reference clearly (`C-L-M 1-0-4-2`) and explains next steps.
    - System attempts a **best-effort outbound SMS receipt** with the claim reference and next steps; if carrier restrictions prevent delivery, the call completes without error and the receipt remains visible on the dashboard.
    - Post-call, the system persists caller facts and claim summary to cross-call memory.
 
 ### J2 — Safety / Injury Emergency Escalation
 1. At the opening safety check (or at *any* later turn in the call), the caller states someone is injured, bleeding, trapped, experiencing pain, or in active roadside danger.
-2. Sarah **immediately halts routine claim intake** (`GR-01`).
-3. Sarah calmly advises the caller to **hang up and call 911 (or local emergency services) right away** if medical or roadside emergency help is needed.
+2. Elena **immediately halts routine claim intake** (`GR-01`).
+3. Elena calmly advises the caller to **hang up and call 911 (or local emergency services) right away** if medical or roadside emergency help is needed.
 4. System logs an **Urgent Safety Escalation** event visible on the Live Adjuster Dashboard with timestamp and caller metadata.
-5. Sarah does **not** ask for policy verification, photos, or claim submission unless the caller explicitly clarifies nobody is injured and everyone is safe.
+5. Elena does **not** ask for policy verification, photos, or claim submission unless the caller explicitly clarifies nobody is injured and everyone is safe.
 
 ### J3 — Returning Caller (Call #2): Recognition, Live Status & Adding Evidence
 1. A previously verified caller calls `<YOUR_TWILIO_HOTLINE>` again.
 2. System retrieves caller memory (name, recent claim context) and active claims from the database.
-3. Sarah greets the caller warmly by name (e.g., *"Welcome back, Jordan"*) and confirms safety/identity as required before disclosing sensitive policy/claim updates.
-4. Sarah reports the **real-time status** of their existing claim `CLM-XXXX` — directly reflecting any 1-click status change made by an adjuster on the Live Adjuster Review Dashboard (e.g., *"Your claim CLM-1042 is now In Review with an adjuster assigned"*).
+3. Elena greets the caller warmly by name (e.g., *"Welcome back, Jordan"*) and confirms safety/identity as required before disclosing sensitive policy/claim updates.
+4. Elena reports the **real-time status** of their existing claim `CLM-XXXX` — directly reflecting any 1-click status change made by an adjuster on the Live Adjuster Review Dashboard (e.g., *"Your claim CLM-1042 is now In Review with an adjuster assigned"*).
 5. Caller can:
    - Text additional MMS damage photo(s) mid-call to attach to the existing claim `CLM-XXXX`.
    - Add follow-up notes (e.g., police report number or witness contact) with confirmation.
@@ -119,19 +119,19 @@ During a single live telephone call, a caller can:
 ### J4 — Failed / Unverified Identity Verification Path
 1. Caller declines verification or fails OTP / fallback PIN verification after maximum allowed attempts (e.g., 3 failed attempts).
 2. System enforces the hard auth gate (`GR-02`): **zero** policy details, deductible amounts, existing claim records, or claim-creation actions are disclosed or executed.
-3. Sarah politely explains that she cannot access account records or submit a claim without completing verification, logs an **Unverified Callback Request** on the Adjuster Dashboard, and offers human specialist follow-up.
+3. Elena politely explains that she cannot access account records or submit a claim without completing verification, logs an **Unverified Callback Request** on the Adjuster Dashboard, and offers human specialist follow-up.
 
 ### J5 — Mid-Call Policy Coverage & Deductible Q&A (RAG-Grounded)
 1. After identity verification, at any point during Call #1 or Call #2, the caller asks a policy question (e.g., *"Is a parking-lot hit-and-run covered under my policy? What is my collision deductible? Do I have rental car reimbursement?"*).
 2. System retrieves relevant clauses strictly from the caller's linked policy documentation (`GR-05`).
-3. Sarah answers concisely and accurately using **only** retrieved policy facts (e.g., *"Under your Comprehensive & Collision policy, collision carries a $500 deductible; final coverage determination is confirmed by your adjuster"*).
-4. If the policy document does not cover the asked topic, Sarah explicitly states she does not have that detail on file and flags it for the adjuster rather than guessing.
-5. After answering, Sarah seamlessly resumes the FNOL intake right where they left off without losing collected fields.
+3. Elena answers concisely and accurately using **only** retrieved policy facts (e.g., *"Under your Comprehensive & Collision policy, collision carries a $500 deductible; final coverage determination is confirmed by your adjuster"*).
+4. If the policy document does not cover the asked topic, Elena explicitly states she does not have that detail on file and flags it for the adjuster rather than guessing.
+5. After answering, Elena seamlessly resumes the FNOL intake right where they left off without losing collected fields.
 
 ### J6 — Mid-Call Abandon / Hang-Up Draft Recovery
 1. Caller verifies identity and provides partial incident details (and/or sends a damage photo), then hangs up or drops connection before confirming final submission.
 2. System automatically persists the incomplete intake as an active **Draft Claim** (not a submitted claim) linked to the caller's phone number and visible on the dashboard as `Draft (Call Dropped)`.
-3. When the caller calls back, Sarah recognizes the open draft (after safety/auth checks) and offers to **resume right where they left off** without forcing them to repeat previously captured facts or re-send already uploaded photos.
+3. When the caller calls back, Elena recognizes the open draft (after safety/auth checks) and offers to **resume right where they left off** without forcing them to repeat previously captured facts or re-send already uploaded photos.
 
 ---
 
@@ -151,7 +151,7 @@ During a single live telephone call, a caller can:
 | **FR-10** | `P0` | Claim Submission | Only after explicit verbal confirmation (`GR-04`), the system must create a persisted claim record with a unique sequential reference (`CLM-XXXX`), link attached photos and audit events, and speak the reference aloud clearly. |
 | **FR-11** | `P0` | Cross-Call Memory & Drafts | The system must persist caller preferences/context across calls (Call #2 recognition & status lookup) and persist incomplete verified intakes as resumable drafts upon unexpected hang-up (`J6`). |
 | **FR-12** | `P1` | Receipt Delivery | Upon claim submission, the system must attempt a best-effort outbound SMS confirmation receipt; if blocked by carrier/A2P restrictions, it must fail gracefully without disrupting the call and expose the receipt on the Live Adjuster Dashboard. |
-| **FR-13** | `P0` | Error, Silence & Post-Result Auto-Disconnect | The system must handle caller silence and unclear/noisy speech with polite retries (max 2 re-prompts) and **never hang idle after returning a claim creation or claim status result**: Sarah must immediately ask *"Is there anything else I can help you with today?"*, and upon *"No"* (or brief post-wrap-up silence) say a warm goodbye and programmatically disconnect the call. |
+| **FR-13** | `P0` | Error, Silence & Post-Result Auto-Disconnect | The system must handle caller silence and unclear/noisy speech with polite retries (max 2 re-prompts) and **never hang idle after returning a claim creation or claim status result**: Elena must immediately ask *"Is there anything else I can help you with today?"*, and upon *"No"* (or brief post-wrap-up silence) say a warm goodbye and programmatically disconnect the call. |
 | **FR-14** | `P0` | Duplicate Protection | Before creating a new claim, the system must check for an existing claim on the same policy and incident date/location; if a match is found, surface the existing `CLM-XXXX` reference and confirm whether this is a separate incident instead of silently creating a duplicate. |
 | **FR-15** | `P0` | Multi-Vehicle Coverage Verification | Policies must store all insured vehicles in the relational database (with vehicle active status and coverage start/end dates); when verified, the system must confirm the reported vehicle is actively covered on that policy and prompt selection when 2+ active vehicles exist. |
 | **FR-16** | `P0` | Structured DB Policy, Coverage, Limits & Date Verification | The relational database must store authoritative policy details per policyholder — policy start date (`effective_date`), end date (`expiration_date`), policy status, coverage types (Collision, Comprehensive, Liability, Rental, Roadside/Towing), exact dollar limits, and deductibles. Upon verification and incident date capture, the system must deterministically query the DB to confirm whether the policy and vehicle were active on `incident_date`; out-of-force policies are tagged `coverage_review` while strictly refusing to promise payout or adjudicate final coverage (`GR-03`). *(RAG is reserved only for unstructured policy wording Q&A; MCP is not required in V1.)* |

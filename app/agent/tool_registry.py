@@ -762,7 +762,7 @@ class StageGatedToolRegistry:
             updates["incident_type"] = normalize_incident_type(str(args["incident_type"]))
         if args.get("description"):
             updates["description"] = str(args["description"]).strip()
-            # Automatically classify incident_type from caller's spoken story so Sarah
+            # Automatically classify incident_type from caller's spoken story so Elena
             # never has to ask an awkward form-style "what type of incident was it?" question.
             if not updates.get("incident_type") and not state.get("incident_type"):
                 updates["incident_type"] = normalize_incident_type(updates["description"])

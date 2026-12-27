@@ -251,7 +251,7 @@
       display: flex; flex-direction: column; gap: 9px;
     }
     .bubble { font-size: 0.88rem; padding: 8px 12px; border-radius: 10px; max-width: 88%; line-height: 1.5; }
-    .bubble.sarah { background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.25); align-self: flex-start; }
+    .bubble.elena { background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.25); align-self: flex-start; }
     .bubble.caller { background: rgba(167,139,250,0.14); border: 1px solid rgba(167,139,250,0.28); align-self: flex-end; }
     .bubble-role { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
 
@@ -626,7 +626,7 @@
           : `<span class="badge b-draft">Unverified</span>`;
         const transcriptList = c.transcript || [];
         const msgs = transcriptList.map(m =>
-          `<div class="bubble ${m.speaker === 'caller' ? 'caller' : 'sarah'}">
+          `<div class="bubble ${m.speaker === 'caller' ? 'caller' : 'elena'}">
              <div class="bubble-role">${esc(m.speaker)}</div>
              <div>${esc(m.text)}</div>
            </div>`

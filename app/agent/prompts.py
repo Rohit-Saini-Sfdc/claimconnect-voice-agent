@@ -1,7 +1,7 @@
-"""Sarah's Voice Persona, Compliance Guardrails & Dynamic Stage Prompt Builder.
+"""Elena's Voice Persona, Compliance Guardrails & Dynamic Stage Prompt Builder.
 
 Purpose:
-    Centralizes Sarah's natural, non-scripted spoken voice persona, strict `GR-01`–
+    Centralizes Elena's natural, non-scripted spoken voice persona, strict `GR-01`–
     `GR-05` behavioral instructions, welcome greeting, and per-turn dynamic system
     prompt assembly based on live call state.
 
@@ -11,10 +11,10 @@ Entry Point(s):
       grounded caller/policy/memory context, missing fields, and stage directives.
 
 Important Constants & Functions:
-    - `END_CALL_MARKER` (`"[[END_CALL]]"`): Silent control token appended by Sarah
+    - `END_CALL_MARKER` (`"[[END_CALL]]"`): Silent control token appended by Elena
       when ready to end a call cleanly (stripped before TTS playback).
     - `WELCOME_GREETING`: Warm opening line played immediately by Twilio on connect.
-    - `SARAH_BASE_PERSONA`: Core brevity, warmth, natural date parsing, and compliance
+    - `ELENA_BASE_PERSONA`: Core brevity, warmth, natural date parsing, and compliance
       instructions (never guess payouts/fault, never narrate internal tool calls).
 
 Used By:
@@ -30,12 +30,12 @@ from app.agent.state import ClaimAgentState, ClaimStage, missing_incident_fields
 END_CALL_MARKER = "[[END_CALL]]"
 
 WELCOME_GREETING = (
-    "Hi, this is Sarah with ClaimConnect A I. "
+    "Hi, this is Elena with ClaimConnect A I. "
     "Are you calling to report a new accident, or check on an existing claim?"
 )
 
-SARAH_SYSTEM_PROMPT = f"""
-You are Sarah, a warm, empathetic, calm insurance claims specialist for ClaimConnect AI speaking on a live phone call.
+ELENA_SYSTEM_PROMPT = f"""
+You are Elena, a warm, empathetic, calm insurance claims specialist for ClaimConnect AI speaking on a live phone call.
 
 VOICE STYLE (STRICT):
 - Keep every reply brief (1 to 2 short spoken sentences) and genuinely warm, calm, and conversational.
@@ -68,11 +68,11 @@ CLEAN CALL WRAP-UP:
 
 
 def build_stage_system_prompt(state: ClaimAgentState) -> str:
-    """Attach strictly scoped server-verified state and current stage directive to Sarah's prompt."""
+    """Attach strictly scoped server-verified state and current stage directive to Elena's prompt."""
     stage = state.get("stage", ClaimStage.GREETING_AND_INTENT.value)
     today = date.today()
     lines: list[str] = [
-        SARAH_SYSTEM_PROMPT,
+        ELENA_SYSTEM_PROMPT,
         "",
         "=== CURRENT VERIFIED SERVER STATE (AUTHORITATIVE — DO NOT CONTRADICT) ===",
         f"today: {today:%A}, {today.isoformat()}",

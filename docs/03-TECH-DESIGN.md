@@ -98,7 +98,7 @@ claimconnect-voice-agent/
 │   │   ├── state.py                # ClaimAgentState TypedDict, 18-stage enum & missing_incident_fields()
 │   │   ├── graph.py                # 4-node LangGraph orchestrator, hedged retries & pre-streaming state commits
 │   │   ├── tool_registry.py        # Stage-gated Python tool registry, single-OTP & GR-01..GR-05 enforcement
-│   │   ├── prompts.py              # Warm, single-field isolated Sarah prompt + GR-03 vision prompt
+│   │   ├── prompts.py              # Warm, single-field isolated Elena prompt + GR-03 vision prompt
 │   │   └── vision_service.py       # Observable-only Vision (gemini-4-hydrogen + 12s fallback to 3.1-flash-lite)
 │   ├── services/
 │   │   ├── verification_service.py # Hybrid Twilio Verify v2 SMS OTP + env-configured PIN fallback
@@ -149,7 +149,7 @@ claimconnect-voice-agent/
          dtmfDetection="true"
          interruptible="true"
          interruptSensitivity="medium"
-         welcomeGreeting="Hi, this is Sarah with ClaimConnect AI. Are you calling to report a new accident or check on an existing claim?"
+         welcomeGreeting="Hi, this is Elena with ClaimConnect AI. Are you calling to report a new accident or check on an existing claim?"
        />
      </Connect>
    </Response>
@@ -161,7 +161,7 @@ Each active call instantiates a `CallSession` stored in `ActiveCallRegistry` key
 
 | Twilio Event | Direction | Server Behavior |
 | --- | --- | --- |
-| `setup` | Twilio → FastAPI | Extract `callSid`, `from`, `to`. Run fast parallel lookup (`asyncio.gather`): read-only SQL ANI screen-pop (`lookup_caller_preview_by_phone`) + Mem0 cross-call memory (hard 1.5s timeout). Store screen-pop **strictly** on `LiveCallSession.caller_preview` for the Adjuster Dashboard (never injected into Sarah's `call_state` until `GR-02` passes!). Register in `ActiveCallRegistry` and broadcast `call_started` SSE event. |
+| `setup` | Twilio → FastAPI | Extract `callSid`, `from`, `to`. Run fast parallel lookup (`asyncio.gather`): read-only SQL ANI screen-pop (`lookup_caller_preview_by_phone`) + Mem0 cross-call memory (hard 1.5s timeout). Store screen-pop **strictly** on `LiveCallSession.caller_preview` for the Adjuster Dashboard (never injected into Elena's `call_state` until `GR-02` passes!). Register in `ActiveCallRegistry` and broadcast `call_started` SSE event. |
 | `prompt` | Twilio → FastAPI | Reset silence timer. Ignore empty/whitespace noise. Cancel any stale turn task. Launch `asyncio.Task` running LangGraph + streaming response tokens to Twilio as `{"type": "text", "token": chunk, "last": false}` and final `{"type": "text", "token": "", "last": true}`. Record TTFT & tokens in `TelemetryCollector`. |
 | `dtmf` | Twilio → FastAPI | Buffer keypad digits during `IDENTITY_VERIFICATION` (submit automatically on `#`, 4/6 digits, or 2s inter-digit timeout) and feed into `verify_caller` tool seamlessly. |
 | `interrupt` | Twilio → FastAPI | Immediately `cancel()` active streaming task (`CancelledError` handled cleanly). Because `graph.py` commits durable stage/intent/OTP/tool deltas via `_state_commit_var` (`on_state_commit`) **before** streaming TTS tokens, mid-sentence barge-in never rolls back state transitions! Truncates last stored assistant message to `utteranceUntilInterrupt` and increments `responses_interrupted`. |
@@ -189,7 +189,7 @@ sequenceDiagram
         Twilio->>FastAPI: 8. JSON prompt (voicePrompt text)
         FastAPI->>Guard: 9. cancel() pending silence timers
         Note over FastAPI: 10. Buffer 0.6s-1.0s via cancel_debounce() & merge into history
-        FastAPI->>LLM: 11. stream_reply(history, SARAH_SYSTEM_PROMPT)
+        FastAPI->>LLM: 11. stream_reply(history, ELENA_SYSTEM_PROMPT)
         opt TTFT > 2.5s (Upstream Tail Spike)
             FastAPI->>LLM: 11b. Launch silent parallel hedged retry (first token wins)
         end
@@ -202,7 +202,7 @@ sequenceDiagram
         FastAPI->>Guard: 16. arm(wrapup, spoken_text=full_reply)
 
         opt Caller Interrupts (Barge-In)
-            Caller->>Twilio: Speaks while Sarah is talking
+            Caller->>Twilio: Speaks while Elena is talking
             Twilio-->>Caller: Cuts TTS audio immediately
             Twilio->>FastAPI: JSON interrupt (utteranceUntilInterrupt = heard)
             Note over FastAPI: cancel_active_turn(), cancel SilenceGuard, trim history to heard
@@ -227,20 +227,20 @@ sequenceDiagram
 ```
 
 ### 3.3 Anti-Repeat Silence & Auto-Disconnect State Machine (`FR-13`)
-- Starts ticking **only after** estimated TTS playback finishes (`len(spoken_text) / 13.0 + 1.5s`) and Sarah is waiting for the caller:
+- Starts ticking **only after** estimated TTS playback finishes (`len(spoken_text) / 13.0 + 1.5s`) and Elena is waiting for the caller:
   - **Normal Stage:**
     - `t = +15s` post-playback silence → send one short check-in (*"Take your time — I'm still here whenever you're ready."*) — logged into `history`, **never repeats the previous question**.
     - `t = +15s` after check-in #1 → send second short check-in (*"Just checking — are you still on the line?"*) — logged into `history`.
     - `t = +10s` after check-in #2 → persist verified draft if any, say warm closing, and send `{"type": "end"}`.
   - **`WRAP_UP` Stage (immediately after `CLAIM_SUBMIT`, `CLAIM_STATUS_LOOKUP`, or `"anything else"`):**
-    - Sarah proactively asks *"Is there anything else I can help you with today?"* in the same closing turn.
+    - Elena proactively asks *"Is there anything else I can help you with today?"* in the same closing turn.
     - If caller replies *"No"* / *"That's all"* → warm goodbye → send `{"type": "end"}`.
     - If caller stays silent for `10s` after wrap-up playback → warm goodbye → send `{"type": "end"}`.
 - Any incoming `prompt`, `dtmf`, or inbound `MMS` immediately resets the silence counter to `0`.
 
 ### 3.4 End-to-End Voice + Mid-Call MMS Photo Bridge (`app/telephony/call_registry.py` & `app/telephony/mms_routes.py`)
 
-When a caller texts a damage photo **while staying on the phone**, Twilio delivers it over a **completely separate HTTP webhook (`POST /mms`)** rather than the open Conversation Relay WebSocket (`/ws`). ClaimConnect bridges both channels in real time **without wiping or resetting Sarah's conversation context**.
+When a caller texts a damage photo **while staying on the phone**, Twilio delivers it over a **completely separate HTTP webhook (`POST /mms`)** rather than the open Conversation Relay WebSocket (`/ws`). ClaimConnect bridges both channels in real time **without wiping or resetting Elena's conversation context**.
 
 ```mermaid
 sequenceDiagram
@@ -268,7 +268,7 @@ sequenceDiagram
     Note over MMS,WS: 3. Instant Anti-Dead-Air Filler (< 1s)
     MMS->>WS: session.cancel_silence() + session.send_text("Got your photo...")
     WS-->>Twilio: WebSocket text event (last=true)
-    Twilio-->>Phone: Sarah speaks filler immediately while Vision runs
+    Twilio-->>Phone: Elena speaks filler immediately while Vision runs
 
     Note over MMS,DB: 4. Persist Photo, Run GR-03 Vision & Invalidate GR-04 Digests
     MMS->>DB: Save image bytes to PHOTO_STORAGE_DIR/{claim_id}/{photo_id}.ext
@@ -280,7 +280,7 @@ sequenceDiagram
     MMS->>WS: Mutate shared session.state in-place & append photo + reply to history
     MMS->>WS: session.send_text(spoken_reply) + session.arm_silence()
     WS-->>Twilio: WebSocket text event (last=true)
-    Twilio-->>Phone: Sarah reads observable damage + GR-03 disclaimer
+    Twilio-->>Phone: Elena reads observable damage + GR-03 disclaimer
     MMS->>DB: Publish SSE photo_attached & stage_changed -> Dashboard refreshes live
     MMS-->>Twilio: 200 OK empty TwiML Response (avoids unsolicited SMS)
 
@@ -307,11 +307,11 @@ sequenceDiagram
    - Saves raw image bytes to `PHOTO_STORAGE_DIR/{claim_id}/{photo_id}.{ext}` (auto-creating a draft claim if needed so the photo is immediately linked).
    - Runs `vision.analyze_damage(image_bytes, clean_mime)` using `gemini-4-hydrogen` (`thinking_budget=0`, strict Pydantic `ObservableDamageAssessment` with zero cost/fault fields — falling back gracefully to safe metadata if Vision fails).
    - Inserts `PhotoEvidence`, updates `Claim.photo_evidence_status = "attached"`, calls `invalidate_call_digests(sess, call_sid)` (`GR-04` — prevents reusing any prior verbal confirmation digest after new evidence arrives), and records a `GR-03` audit row.
-5. **In-place context injection (how Sarah continues seamlessly without resetting):**
+5. **In-place context injection (how Elena continues seamlessly without resetting):**
    - **Does NOT clear or restart the conversation.** Instead, mutates the shared `session.state` dict in-place:
      - Sets `photo_evidence_status = "attached"` and `photo_decision_made = True`.
-     - Resets `confirmation_digest = None` and `summary_read_back = False` so Sarah will read back an updated summary including the photo.
-     - Appends two turns to `session.state["history"]`: a synthetic user entry `[Caller texted a damage photo via MMS. Observable facts: <JSON>]` and Sarah's spoken assistant response (`format_spoken_vision_summary` — including the *"I can't determine repair cost or fault from a photo"* disclaimer on the first photo).
+     - Resets `confirmation_digest = None` and `summary_read_back = False` so Elena will read back an updated summary including the photo.
+     - Appends two turns to `session.state["history"]`: a synthetic user entry `[Caller texted a damage photo via MMS. Observable facts: <JSON>]` and Elena's spoken assistant response (`format_spoken_vision_summary` — including the *"I can't determine repair cost or fault from a photo"* disclaimer on the first photo).
    - Calls `await session.send_text(spoken_reply)` to speak the damage observations live on the call and `session.arm_silence(False, spoken_reply)` to restart `SilenceGuard` after estimated TTS playback.
    - Broadcasts `photo_attached` and `stage_changed` events on `DashboardEventBus` so the Live Adjuster Dashboard renders the photo thumbnail, damage tags, and transcript immediately (`< 500ms`).
 6. **Out-of-call `CLM-XXXX` routing, mid-call plain-SMS nudge & empty TwiML response:**
@@ -337,7 +337,7 @@ flowchart LR
     Finalize --> Done(["END"])
 ```
 
-- **How to read it:** Every time the caller finishes speaking, Python checks rules first (`1`). If safe, the LLM runs (`2`). If the LLM needs data or wants to save something, it calls a gated tool (`3`), which updates state and loops back to (`1`) so Sarah speaks with fresh facts. Finally (`4`) verifies compliance and streams the reply to Twilio.
+- **How to read it:** Every time the caller finishes speaking, Python checks rules first (`1`). If safe, the LLM runs (`2`). If the LLM needs data or wants to save something, it calls a gated tool (`3`), which updates state and loops back to (`1`) so Elena speaks with fresh facts. Finally (`4`) verifies compliance and streams the reply to Twilio.
 
 ### 4.2 Call Stage State Transition Diagram (All 18 Stages in `app/agent/state.py`)
 
@@ -390,7 +390,7 @@ stateDiagram-v2
 
 ### 4.3 Sequential Step-by-Step Questionnaire & Single-Field Prompt Isolation (`INCIDENT_INTAKE` -> `CLAIM_SUBMIT`)
 
-To guarantee Sarah behaves like a warm, human claims specialist asking **strictly one question per turn** (never bundling *"when and where did it happen, and what happened?"*), `app/agent/prompts.py`, `app/agent/graph.py`, `app/agent/state.py`, and `app/agent/tool_registry.py` enforce **single-field prompt isolation** inside `INCIDENT_INTAKE` and across the full claim lifecycle:
+To guarantee Elena behaves like a warm, human claims specialist asking **strictly one question per turn** (never bundling *"when and where did it happen, and what happened?"*), `app/agent/prompts.py`, `app/agent/graph.py`, `app/agent/state.py`, and `app/agent/tool_registry.py` enforce **single-field prompt isolation** inside `INCIDENT_INTAKE` and across the full claim lifecycle:
 
 ```mermaid
 flowchart TD
@@ -417,12 +417,12 @@ flowchart TD
     S9 --> S10["10. WRAP_UP\nRead CLM-XXXX digit by digit -> 'Anything else?' -> warm goodbye + END_CALL"]
 ```
 
-- **Why Sarah never bundles multiple questions:**
+- **Why Elena never bundles multiple questions:**
   1. `prompts.py :: build_stage_system_prompt()` **hides** the full list of unasked fields and injects ONLY `next_question_to_ask: <single field>` + `today: <Weekday, YYYY-MM-DD>`.
   2. `graph.py :: _INCIDENT_FIELD_DIRECTIVES` maps each field to a warm acknowledgment + single-topic directive with explicit negative bounds (e.g., *"Do NOT ask about time, location, or anything else yet"*).
-  3. `tool_registry.py :: _tool_record_incident_details()` returns only `next_field_to_ask` + `remaining_fields_count` (never the full unasked list) and **auto-infers `incident_type`** from `description` via `normalize_incident_type()` so Sarah never asks an awkward form-style *"what type of incident was it?"* question.
+  3. `tool_registry.py :: _tool_record_incident_details()` returns only `next_field_to_ask` + `remaining_fields_count` (never the full unasked list) and **auto-infers `incident_type`** from `description` via `normalize_incident_type()` so Elena never asks an awkward form-style *"what type of incident was it?"* question.
   4. **Caller volunteers multiple facts freely:** If the caller says *"Today at 3 PM on Main Street someone rear-ended me"*, `record_incident_details()` saves all volunteered fields in one call and skips straight to the next missing single field.
-  5. **Zero pre-tool filler:** `_run_hedged_turn()` suppresses TTS whenever Pass 1 emits a tool call (`can_stream_live = first_ev.kind == "text"`), so Sarah executes tools silently and speaks once naturally on Pass 2.
+  5. **Zero pre-tool filler:** `_run_hedged_turn()` suppresses TTS whenever Pass 1 emits a tool call (`can_stream_live = first_ev.kind == "text"`), so Elena executes tools silently and speaks once naturally on Pass 2.
   6. **Exact provider token usage (`DR-07`):** `llm_factory.py` emits `TurnEvent(kind="usage")` from Gemini `usage_metadata` (`prompt_token_count`, `cached_content_token_count`, `candidates_token_count + thoughts_token_count`), summed across Pass 1 + Pass 2 in `graph.py` and rendered as interactive KPI cards in `dashboard.html`.
 
 ### How Each Guardrail Is Enforced in Code (Zero Prompt-Only Trust)
@@ -432,7 +432,7 @@ flowchart TD
 | **`GR-02` Hard Auth Gate** | `tool_registry.py` binds **only** `[trigger_safety_escalation, send_verification_otp, verify_caller_code]` while `is_verified == False` — and omits `send_verification_otp` once `otp_sent=True` (plus an idempotency guard inside `_tool_send_verification_otp`) so Twilio Verify sends strictly 1 SMS. Blocks repeat `verify_caller_code` calls within one turn so callers always get 3 full attempts. |
 | **`GR-03` No Fault / No Cost** | `vision_service.py` enforces Pydantic structured output with only observable fields (no `cost_estimate` or `fault` fields exist). Output guard checks spoken responses for forbidden payout/fault patterns and logs `GR-03 enforced` audit events. |
 | **`GR-04` Confirmation Gate** | `prepare_claim_summary` hashes exact server-held facts (`policy_id`, `vehicle_id`, `incident_*`, `photo_ids`) into a single-use, 5-min expiring `confirmation_digest` stored in Postgres. Any field/vehicle/photo edit invalidates prior digests. `submit_claim` refuses unless `caller_confirmed == "explicit_yes"` AND digest matches current server state. |
-| **`GR-05` DB + RAG Grounding** | Structured tool `get_policy_summary` queries Postgres SQL directly (`policies`, `policy_coverages`, `vehicles`). Unstructured tool `search_policy_wording` runs `pgvector` cosine similarity filtered by `policy_id` with a similarity threshold (`>= 0.72`); returns `"NO_MATCHING_CLAUSE"` when below threshold so Sarah says *"not on file — your adjuster will confirm."* |
+| **`GR-05` DB + RAG Grounding** | Structured tool `get_policy_summary` queries Postgres SQL directly (`policies`, `policy_coverages`, `vehicles`). Unstructured tool `search_policy_wording` runs `pgvector` cosine similarity filtered by `policy_id` with a similarity threshold (`>= 0.72`); returns `"NO_MATCHING_CLAUSE"` when below threshold so Elena says *"not on file — your adjuster will confirm."* |
 
 ---
 

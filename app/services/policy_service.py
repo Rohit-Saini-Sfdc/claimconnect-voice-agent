@@ -257,7 +257,7 @@ async def lookup_caller_preview_by_phone(
 ) -> dict[str, Any]:
     """Read-only ANI screen-pop lookup for the Adjuster Dashboard on Twilio `setup`.
 
-    NEVER creates/provisions any DB rows and NEVER gets injected into Sarah's
+    NEVER creates/provisions any DB rows and NEVER gets injected into Elena's
     `call_state` until `GR-02` verification succeeds.
     """
     normalized = normalize_phone(caller_phone)

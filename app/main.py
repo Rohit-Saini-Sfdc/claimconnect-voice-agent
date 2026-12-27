@@ -658,7 +658,7 @@ async def conversation_relay_ws(ws: WebSocket):
         if live_session is not None:
             live_session.transcript.append(
                 {
-                    "speaker": "sarah",
+                    "speaker": "elena",
                     "text": text,
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }
@@ -790,7 +790,7 @@ async def conversation_relay_ws(ws: WebSocket):
                         logger.warning("Failed refreshing caller screen-pop: %s", exc)
                 live_session.transcript.append(
                     {
-                        "speaker": "sarah",
+                        "speaker": "elena",
                         "text": full_reply,
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                     }
@@ -829,7 +829,7 @@ async def conversation_relay_ws(ws: WebSocket):
                 await send_whole_text(full_reply)
 
             logger.info(
-                "Sarah replied | callSid=%s | stage=%s | verified=%s | tools=%s | ttft=%.0fms | total=%.0fms | end=%s | text=%r",
+                "Elena replied | callSid=%s | stage=%s | verified=%s | tools=%s | ttft=%.0fms | total=%.0fms | end=%s | text=%r",
                 call_sid,
                 call_state.get("stage"),
                 call_state.get("is_verified"),
@@ -925,7 +925,7 @@ async def conversation_relay_ws(ws: WebSocket):
 
                 # Parallel non-blocking lookup at setup:
                 # 1) Mem0 cross-call memory (hard 1.5s timeout, NFR-04)
-                # 2) Read-only SQL ANI screen-pop for Adjuster Dashboard ONLY (never injected into Sarah's call_state!)
+                # 2) Read-only SQL ANI screen-pop for Adjuster Dashboard ONLY (never injected into Elena's call_state!)
                 async def _fetch_screen_pop() -> dict[str, Any]:
                     try:
                         async with db.session() as sess:
@@ -950,7 +950,7 @@ async def conversation_relay_ws(ws: WebSocket):
                     arm_silence=lambda w, s: silence_guard.arm(wrapup=w, spoken_text=s),
                     transcript=[
                         {
-                            "speaker": "sarah",
+                            "speaker": "elena",
                             "text": WELCOME_GREETING,
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                         }

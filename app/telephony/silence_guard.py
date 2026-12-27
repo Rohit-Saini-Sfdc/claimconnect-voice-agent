@@ -2,7 +2,7 @@
 
 Purpose:
     Prevents awkward infinite re-prompting loops or dead phone lines during silence.
-    Delays timers by Sarah's estimated TTS playback duration so she never interrupts
+    Delays timers by Elena's estimated TTS playback duration so she never interrupts
     herself, sends at most two warm check-ins (+15s, +15s), and gracefully ends the
     call after continued silence or 10s of post-wrap-up silence.
 

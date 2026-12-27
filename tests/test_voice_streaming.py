@@ -6,7 +6,7 @@ Purpose:
 
 Key Test Coverage:
     - Token streaming, `[[END_CALL]]` clean hang-up, and blocking premature disconnect
-      when Sarah's reply ends with a question.
+      when Elena's reply ends with a question.
     - Mid-speech barge-in (`interrupt`) history truncation to only what the caller heard.
     - Playback-aware `SilenceGuard` check-ins, history syncing, and cancellation on speech.
     - 2.5s silent hedged retry beating stalled primary streams without filler words.

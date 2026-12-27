@@ -10,7 +10,7 @@ Entry Point(s):
       vision adapter (`GeminiVisionService` on `gemini-4-hydrogen` by default,
       `OpenAIVisionService` when `LLM_PROVIDER=openai`, or `FallbackVisionService`).
     - `format_spoken_vision_summary(assessment, include_disclaimer=True) -> str`:
-      Converts structured observations into a natural spoken confirmation for Sarah.
+      Converts structured observations into a natural spoken confirmation for Elena.
 
 Important Classes & Methods:
     - `_RawVisionResponse` / `ObservableDamageAssessment`: Pydantic schemas locking

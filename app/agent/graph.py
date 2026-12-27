@@ -16,7 +16,7 @@ Important Classes & Functions:
     - `detect_emergency_signal()` / `classify_initial_intent()`: Zero-latency Python
       safety (`GR-01` Layer 1) and intent classifiers run before any LLM call.
     - `_stage_directive_for(state)`: Translates current `ClaimStage` + DB state into
-      concise internal instructions for Sarah.
+      concise internal instructions for Elena.
     - `ClaimWorkflowOrchestrator`:
       - `_guardrail_router()`: Deterministic pre-turn rule checks & stage routing.
       - `_agent_node()` / `_run_hedged_turn()`: Streams LLM text/tool calls with 2.5s
@@ -811,7 +811,7 @@ class ClaimWorkflowOrchestrator:
             "pending_tool_calls": [],
             "reply_text": reply_text,
         }
-        # Mark summary as read back once Sarah speaks during CONFIRMATION_READBACK
+        # Mark summary as read back once Elena speaks during CONFIRMATION_READBACK
         if (
             state.get("stage") == ClaimStage.CONFIRMATION_READBACK.value
             and state.get("confirmation_digest")

@@ -97,7 +97,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
   - Saying *"I don't have photos right now"* sets `photo_evidence_status = "pending"` and moves directly to confirmation without blocking.
 - **Out-of-Call MMS & Mid-Call Plain-SMS Handling:**
   - If a verified caller texts a photo *after* hanging up while open claims exist, the webhook first parses any explicit `CLM-XXXX` claim number in the SMS body (strictly scoped to claims owned by the sender's normalized phone number), falling back to the caller's most recently updated open claim/draft.
-  - If an active caller texts a plain SMS without media (`NumMedia=0`), Sarah pushes a gentle spoken nudge over `/ws` (*"I received your text, though I didn't see a photo attached — feel free to attach an image whenever you're ready, or we can keep going."*).
+  - If an active caller texts a plain SMS without media (`NumMedia=0`), Elena pushes a gentle spoken nudge over `/ws` (*"I received your text, though I didn't see a photo attached — feel free to attach an image whenever you're ready, or we can keep going."*).
   - Adjusters can permanently delete test/unwanted photos via `DELETE /api/photos/{photo_id}` (removes DB row, unlinks disk/volume file, prunes active call memory, and resets `photo_evidence_status="pending"` when 0 remain).
 
 ### 2.4 Barge-In, Silence, Noisy Audio & Hang-Up Contracts (`FR-02`, `FR-13`, `J6`)
@@ -118,7 +118,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 ### 2.5 Best-Effort Outbound SMS Receipt (`FR-12`)
 - On `CLAIM_SUBMIT`, attempt Twilio outbound SMS to `caller_phone` containing: `CLM-XXXX`, status `Submitted (Pending Adjuster Review)`, attached photo count, and next steps.
 - Record `sms_receipt_status`: `"sent"` | `"skipped_carrier_restriction"` | `"failed"`.
-- **Hard Rule:** Any Twilio SMS error (e.g., Error `30034` A2P 10DLC or Trial unverified number) MUST be caught and logged without affecting the voice turn; Sarah still speaks the claim number clearly, and the full receipt card displays on the Live Adjuster Dashboard.
+- **Hard Rule:** Any Twilio SMS error (e.g., Error `30034` A2P 10DLC or Trial unverified number) MUST be caught and logged without affecting the voice turn; Elena still speaks the claim number clearly, and the full receipt card displays on the Live Adjuster Dashboard.
 
 ---
 
@@ -209,7 +209,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
   - 3-Step Live Test Guide: `1. Call & text a damage photo → 2. Click "Mark In Review" below → 3. Call back to hear live status via memory`
 - **Panel 1 — Active Call Live Monitor (`DR-01`):**
   - Real-time stream (SSE) updating within `≤ 500ms` of backend state transitions.
-  - Displays: Masked caller number (`***-***-0199`), Current Stage stepper (`Safety → Verified → Vehicle → Intake → Photos → Confirm → Submitted`), live 6-step **Intake Sub-Stages row** (`When · Time · Where · What Happened · Other Driver · Drivable?`), **Adjuster CTI Caller Screen-Pop** populated immediately on Twilio `setup` (read-only ANI match showing existing policy/role, insured vehicles, key coverages, clickable prior claims/drafts, and Mem0 memory hints with an amber **`ANI Screen-Pop · Unverified (GR-02 Voice Hold)`** pill that flips green on verification — strictly isolated from Sarah's `call_state`), Verification badge (`SMS OTP` / `PIN Fallback` / `Unverified`), auto-pinned live transcript bubbles (preserving manual scroll-up), and incoming MMS photo preview.
+  - Displays: Masked caller number (`***-***-0199`), Current Stage stepper (`Safety → Verified → Vehicle → Intake → Photos → Confirm → Submitted`), live 6-step **Intake Sub-Stages row** (`When · Time · Where · What Happened · Other Driver · Drivable?`), **Adjuster CTI Caller Screen-Pop** populated immediately on Twilio `setup` (read-only ANI match showing existing policy/role, insured vehicles, key coverages, clickable prior claims/drafts, and Mem0 memory hints with an amber **`ANI Screen-Pop · Unverified (GR-02 Voice Hold)`** pill that flips green on verification — strictly isolated from Elena's `call_state`), Verification badge (`SMS OTP` / `PIN Fallback` / `Unverified`), auto-pinned live transcript bubbles (preserving manual scroll-up), and incoming MMS photo preview.
 - **Panel 2 — Claims, Drafts & Escalations Queue (`DR-02`):**
   - Filterable tabs: **Submitted Claims**, **Dropped Drafts**, **Safety Escalations & Callbacks**.
   - Each row shows: `CLM-XXXX` (or `DRAFT`), Policyholder name, Vehicle, Incident summary, Photo count badge, Status pill, Timestamp. Clicking a claim also syncs Telemetry to that claim's `call_sid`.

@@ -87,8 +87,8 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 - [x] **4.1 — Walking Skeleton ("Hello World" Live Call Echo):**
   - Added `.gitignore`, MIT `LICENSE`, minimal `requirements.txt`, `.env.example`, `app/main.py` (`/health`, `/twiml`, `/ws` Conversation Relay echo + DTMF + `"goodbye"` auto-disconnect), and `tests/test_step4_1.py` (3/3 passing).
   - Running locally on port `8765` behind a Cloudflare quick tunnel to verify real PSTN phone call connectivity before adding Gemini, LangGraph, or Postgres.
-- [x] **4.2 — Live Phone Call Test (Verified Dec 24, 2026):** Dialed `<YOUR_TWILIO_HOTLINE>`, passed trial prompt, heard Sarah's `welcomeGreeting`, spoke live, verified Conversation Relay WebSocket STT → FastAPI → TTS round-trip echo! Documented exact 8-step live call lifecycle in [docs/FAQS.md](./docs/FAQS.md).
-- [x] **4.3 — Live Streaming Sarah + Barge-In + Anti-Loop Silence Guard:**
+- [x] **4.2 — Live Phone Call Test (Verified Dec 24, 2026):** Dialed `<YOUR_TWILIO_HOTLINE>`, passed trial prompt, heard Elena's `welcomeGreeting`, spoke live, verified Conversation Relay WebSocket STT → FastAPI → TTS round-trip echo! Documented exact 8-step live call lifecycle in [docs/FAQS.md](./docs/FAQS.md).
+- [x] **4.3 — Live Streaming Elena + Barge-In + Anti-Loop Silence Guard:**
   - Benchmarked Gemini streaming TTFT live (`gemini-3.1-flash-lite` `minimal` = **348ms warm TTFT**, `gemini-3.5-flash-lite` = 510ms, `gemini-4-hydrogen` `budget=0` = 1,541ms) — chose `gemini-3.1-flash-lite` default for sub-second voice turns while reserving `gemini-4-hydrogen` for MMS vision.
   - Added `app/config.py`, `app/agent/prompts.py`, `app/agent/llm_factory.py` (Gemini default, OpenAI/Claude swap), `app/telephony/silence_guard.py`, upgraded `app/main.py` for token streaming, `interrupt` cancellation, and `[[END_CALL]]` clean hang-up, plus offline pytest suite (`tests/test_voice_streaming.py`).
 - [x] **4.4 — Milestone 2: LangGraph State Machine, Authoritative DB & Guardrails (`GR-01`–`GR-05`):**
@@ -118,7 +118,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 **Status:** Live on Railway *(2026-12-26 — Twilio `$25` promo upgrade pending Jan 5, 2027)*
 
 - [x] **5.1 — Voice Persona, Guardrail & Intake Hardening (`75e9e6a` → `52dfb90`):**
-  - Switched Sarah's default TTS voice to warm female Google Journey (`en-US-Journey-O`).
+  - Switched Elena's default TTS voice to warm female Google Journey (`en-US-Journey-O`).
   - Fixed live Dashboard transcript auto-scroll to stay pinned to newest messages while preserving manual scroll-up.
   - Upgraded `GR-01` with semantic `confirm_caller_safe` tool + hardened regexes backed by **223 permutation tests** (`50fa259`), eliminating bare-`"Yes"` false 911 escalations.
   - Enforced strict 1 verification attempt per turn (`470ada1`) and enabled real **Twilio Verify v2 SMS OTP** (bypassing US A2P 10DLC carrier delays).
@@ -136,7 +136,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
   - Fixed Python 3.12 Docker `Any` annotation import in `app/main.py` and added an automated AST Python 3.12 compatibility guard test (`82b9610`).
   - Eliminated duplicate SMS OTPs by omitting `send_verification_otp` once `otp_sent=True` and adding a Python idempotency guard (`74a04f6`).
   - Added judge-only hotline protection (`CALLER_ACCESS_CODE` pre-answer DTMF gate, `BYPASS_ACCESS_CODE_PHONES`, `MAX_DAILY_CALLS`, `MAX_CALL_DURATION_SEC`, `PUBLIC_HIDE_DEMO_CREDENTIALS`, `CALLS_ENABLED` kill switch) and scrubbed all real hotline/PIN values from Git & docs (`b8a12f6`, `57ef777`).
-  - Added read-only **Adjuster CTI Caller Screen-Pop** on Twilio `setup` (`lookup_caller_preview_by_phone` + Mem0 in parallel on `LiveCallSession.caller_preview`, keeping Sarah's `call_state` strictly `GR-02` locked) (`f698db1`).
+  - Added read-only **Adjuster CTI Caller Screen-Pop** on Twilio `setup` (`lookup_caller_preview_by_phone` + Mem0 in parallel on `LiveCallSession.caller_preview`, keeping Elena's `call_state` strictly `GR-02` locked) (`f698db1`).
   - Verified live production end-to-end (Call #1 `CLM-1001`, Safety Escalation, Call #2 live `In Review` status + deductible/rental SQL Q&A + prompt-injection blocks) and **273/273 automated pytest tests passing**.
 - [ ] **5.4 — Redeem `$25` Twilio Hackathon Promo Code (After Jan 5, 2027):** Upgrade off Twilio Trial so judges dialing cold never hear the Twilio trial banner.
 

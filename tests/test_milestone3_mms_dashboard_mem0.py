@@ -367,7 +367,7 @@ def test_dashboard_1click_status_toggle_out_of_call_mms_mem0_and_telemetry(tmp_p
         # 4. 1-Click Adjuster Status Update (DR-05) -> 'in_review'
         patch_resp = client.patch(
             f"/api/claims/{claim_id}/status",
-            json={"status": "in_review", "adjuster_notes": "Assigned to adjuster Sarah M."},
+            json={"status": "in_review", "adjuster_notes": "Assigned to adjuster Elena M."},
         )
         assert patch_resp.status_code == 200
         assert patch_resp.json()["claim"]["status"] == "in_review"
@@ -1075,7 +1075,7 @@ def test_blank_demo_fallback_pin_has_no_hardcoded_backdoor(tmp_path: Path):
 
 
 def test_setup_populates_adjuster_cti_screen_pop_while_keeping_gr02_locked(tmp_path: Path):
-    """On Twilio `setup`, Adjuster Dashboard receives read-only ANI screen-pop + Mem0 hints while Sarah stays GR-02 locked."""
+    """On Twilio `setup`, Adjuster Dashboard receives read-only ANI screen-pop + Mem0 hints while Elena stays GR-02 locked."""
     from app.services.policy_service import load_or_provision_caller_policy
 
     settings = _settings(tmp_path)
@@ -1134,7 +1134,7 @@ def test_setup_populates_adjuster_cti_screen_pop_while_keeping_gr02_locked(tmp_p
             assert any(c["claim_number"] == "CLM-1088" for c in pv["claims"])
             assert any("CLM-1088" in h for h in pv["memory_hints"])
 
-            # CRITICAL GR-02 CHECK: Sarah's own call_state MUST STILL HAVE ZERO POLICY DATA!
+            # CRITICAL GR-02 CHECK: Elena's own call_state MUST STILL HAVE ZERO POLICY DATA!
             live_sess = app.state.call_registry.get_by_sid("CA-POP-LIVE")
             assert live_sess is not None
             assert live_sess.state["is_verified"] is False

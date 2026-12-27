@@ -1,4 +1,4 @@
-# ClaimConnect Voice Agent ("Sarah")
+# ClaimConnect Voice Agent ("Elena")
 
 > **Real-time Auto Insurance FNOL Voice AI Agent with Mid-Call MMS Damage Vision, Deterministic Guardrails (`GR-01`–`GR-05`), Live Adjuster Dashboard & Bidirectional Multi-Call Memory**
 >
@@ -10,12 +10,12 @@
 
 Filing an auto insurance First Notice of Loss (FNOL) after an accident is stressful, error-prone, and heavily regulated. Most voice-bot demos rely on prompt-only instructions that leak unverified policy data, hallucinate deductibles, guess repair costs, or submit duplicate claims prematurely.
 
-**ClaimConnect Voice Agent ("Sarah")** combines real-time PSTN telephony with deterministic backend engineering:
+**ClaimConnect Voice Agent ("Elena")** combines real-time PSTN telephony with deterministic backend engineering:
 
 1. **Natural Real-Time Phone Voice (`Twilio Conversation Relay`):** Warm female Google Journey voice (`en-US-Journey-O`), sub-second streaming responses, caller barge-in with pre-streaming durable state commits (never loses stage/auth state on mid-sentence interrupts), DTMF keypad PIN/OTP entry, strict one-question-at-a-time intake, silent parallel hedged retries against LLM latency spikes, and playback-aware anti-loop silence timers.
-2. **Mid-Call & Out-of-Call MMS Damage Photo Vision (`POST /mms`):** Callers text accident photos *while staying on the phone* (or anytime afterward with optional `CLM-XXXX` caption routing). Sarah acknowledges photos in `< 1s`, analyzes strictly observable damage via structured Pydantic Vision (`gemini-4-hydrogen` with automatic 12s fallback to `gemini-3.1-flash-lite`), gently nudges mid-call plain-SMS senders who forgot to attach a photo, injects findings into live conversation without resetting context, and streams thumbnails to the Adjuster Dashboard.
+2. **Mid-Call & Out-of-Call MMS Damage Photo Vision (`POST /mms`):** Callers text accident photos *while staying on the phone* (or anytime afterward with optional `CLM-XXXX` caption routing). Elena acknowledges photos in `< 1s`, analyzes strictly observable damage via structured Pydantic Vision (`gemini-4-hydrogen` with automatic 12s fallback to `gemini-3.1-flash-lite`), gently nudges mid-call plain-SMS senders who forgot to attach a photo, injects findings into live conversation without resetting context, and streams thumbnails to the Adjuster Dashboard.
 3. **5 Code-Enforced Compliance Guardrails (`GR-01`–`GR-05`):** Two-layer safety triage (deterministic regex + semantic `confirm_caller_safe` / `trigger_safety_escalation`), hard Twilio Verify v2 SMS OTP / PIN auth gate (single-OTP idempotency + strict 1 attempt/turn, max 3), no cost/fault speculation, single-use SHA-256 confirmation digests, and SQL + tenant-isolated RAG grounding — **enforced in Python & LangGraph, never by prompt alone**.
-4. **Live Adjuster Review Dashboard + Bidirectional Call #2 Loop (`GET /`):** Real-time Server-Sent Events (SSE) call monitor with instant **Adjuster CTI Caller Screen-Pop** on Twilio `setup` (read-only ANI policy/vehicle/claims/Mem0 preview while keeping Sarah strictly `GR-02` locked until verified), auto-pinned live transcripts, a 6-step **Intake Sub-Stages row** (`When · Time · Where · What Happened · Other Driver · Drivable?`), photo delete & guardrail audit inspector, exact provider `usage_metadata` KPI telemetry with **`Selected Call | All Calls`** rollup & org-scoped **LangSmith** trace links, and **1-Click Adjuster Status Toggles** (`In Review`, `Approved`, `Needs Info`, `Closed`) reflected immediately on Call #2 alongside async **Mem0** memory.
+4. **Live Adjuster Review Dashboard + Bidirectional Call #2 Loop (`GET /`):** Real-time Server-Sent Events (SSE) call monitor with instant **Adjuster CTI Caller Screen-Pop** on Twilio `setup` (read-only ANI policy/vehicle/claims/Mem0 preview while keeping Elena strictly `GR-02` locked until verified), auto-pinned live transcripts, a 6-step **Intake Sub-Stages row** (`When · Time · Where · What Happened · Other Driver · Drivable?`), photo delete & guardrail audit inspector, exact provider `usage_metadata` KPI telemetry with **`Selected Call | All Calls`** rollup & org-scoped **LangSmith** trace links, and **1-Click Adjuster Status Toggles** (`In Review`, `Approved`, `Needs Info`, `Closed`) reflected immediately on Call #2 alongside async **Mem0** memory.
 5. **Model-Agnostic & Eval-Verified:** Swap between **Gemini**, **OpenAI**, and **Anthropic** via `.env`, backed by **273 automated pytest tests** (including 223 regex permutation tests, judge-gate & CTI `GR-02` isolation tests & Python 3.12 AST compatibility guard) and a **19-scenario guardrail evaluation suite (`EVAL-01`–`EVAL-19`)** with live **LangSmith** tracing.
 
 ---
@@ -80,14 +80,14 @@ Any unrecognized phone number works cold — zero pre-registration needed! *(To 
 1. **Open the Live Adjuster Dashboard** at https://claimconnect-voice-agent-production.up.railway.app/ (or `http://127.0.0.1:8765/` locally).
 2. **Call #1 — Dial the Judge Hotline (from Devpost Testing Instructions):**
    - If prompted, enter the 4-digit **Judge Access Code** on your keypad.
-   - Tell Sarah you had a minor accident and everyone is safe.
+   - Tell Elena you had a minor accident and everyone is safe.
    - Verify with the real SMS OTP or the configured fallback PIN (spoken or keypad DTMF) — this auto-provisions a realistic **2-vehicle policy** (`2023 Honda Accord` & `2021 Subaru Outback`).
    - Select a vehicle, share natural incident details (e.g. *"Yesterday at 3 PM at Main St and 5th Ave, rear-ended, drivable"*).
-   - **Mid-Call MMS:** Text a vehicle photo to the **same hotline number** while on the call — watch Sarah acknowledge it live (`< 1s`), describe observable damage (`GR-03`), and stream the thumbnail to the Dashboard.
-   - Confirm Sarah's read-back summary (*"Yes, submit my claim"*) to receive your official **`CLM-XXXX`** claim number.
+   - **Mid-Call MMS:** Text a vehicle photo to the **same hotline number** while on the call — watch Elena acknowledge it live (`< 1s`), describe observable damage (`GR-03`), and stream the thumbnail to the Dashboard.
+   - Confirm Elena's read-back summary (*"Yes, submit my claim"*) to receive your official **`CLM-XXXX`** claim number.
 3. **Adjuster Action (1-Click):** Click **`In Review`** on the new claim in the Live Adjuster Dashboard.
 4. **Call #2 — Dial the Hotline again:**
-   - Verify and ask for your claim status — Sarah greets you with returning-caller context (Mem0) and reads the live **`In Review`** status straight from the database!
+   - Verify and ask for your claim status — Elena greets you with returning-caller context (Mem0) and reads the live **`In Review`** status straight from the database!
 
 ---
 
