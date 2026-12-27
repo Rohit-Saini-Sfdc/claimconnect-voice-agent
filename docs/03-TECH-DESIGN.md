@@ -177,7 +177,7 @@ sequenceDiagram
     participant Guard as SilenceGuard
     participant LLM as llm_factory.py (Gemini)
 
-    Caller->>Twilio: 1. Dials <YOUR_TWILIO_HOTLINE>
+    Caller->>Twilio: 1. Dials Twilio Hotline
     Twilio->>FastAPI: 2. HTTP POST /twiml
     FastAPI-->>Twilio: 3. XML ConversationRelay (wss:///ws, welcomeGreeting, interruptSensitivity="medium")
     Twilio-->>Caller: 4. Speaks welcomeGreeting via TTS
@@ -254,8 +254,8 @@ sequenceDiagram
     participant DB as DB, Disk & SSE EventBus
 
     Note over Phone,WS: 1. Active Voice Call & Shared State Binding
-    Phone->>Twilio: Ongoing voice call (<YOUR_TWILIO_HOTLINE>)
-    Twilio<<->>WS: Open WebSocket /ws (call_state dict in memory)
+    Phone->>Twilio: Ongoing voice call on Twilio Hotline
+    Twilio->>WS: Open bidirectional WebSocket /ws (call_state dict in memory)
     WS->>Reg: register(LiveCallSession with state=call_state & send_text callback)
 
     Note over Phone,DB: 2. Inbound MMS Arrives on Separate HTTP Channel
@@ -282,7 +282,7 @@ sequenceDiagram
     WS-->>Twilio: WebSocket text event (last=true)
     Twilio-->>Phone: Sarah reads observable damage + GR-03 disclaimer
     MMS->>DB: Publish SSE photo_attached & stage_changed -> Dashboard refreshes live
-    MMS-->>Twilio: 200 OK <Response/> (empty TwiML; avoids unsolicited SMS)
+    MMS-->>Twilio: 200 OK empty TwiML Response (avoids unsolicited SMS)
 
     Note over Phone,WS: 6. Seamless Continuation on Next Spoken Turn
     Phone->>Twilio: Caller speaks ("Yes, that's all")

@@ -475,8 +475,8 @@ sequenceDiagram
     Twilio->>Main: prompt ("I want to check on my existing claim")
     Main->>Graph: _guardrail_router() -> classify_initial_intent()="claim_status" -> IDENTITY_VERIFICATION
     Note over Twilio,Reg: Caller verifies (SMS OTP or fallback PIN) -> POLICY_LOAD -> CLAIM_STATUS_LOOKUP
-    Twilio->>Main: prompt ("<OTP or fallback PIN>")
-    Graph->>Reg: Pass 1: verify_caller_code("<code_or_pin>") -> is_verified=True, stage=POLICY_LOAD
+    Twilio->>Main: prompt ("OTP or fallback PIN")
+    Graph->>Reg: Pass 1 - verify_caller_code("code_or_pin") -> is_verified=True, stage=POLICY_LOAD
     Graph->>DB: _guardrail_router() loads policy -> intent=="claim_status" -> stage=CLAIM_STATUS_LOOKUP
     Graph->>Reg: Pass 2 (tool_round=1): _agent_node() binds get_claim_status -> Gemini invokes it
     Reg->>DB: _tool_get_claim_status() -> claim_service.list_policy_claims(policy_id)
@@ -514,7 +514,7 @@ sequenceDiagram
     Reg->>DB: claim_service.list_policy_claims(sess, verified_policy_id) [Tenant-isolated!]
     DB-->>Reg: Returns caller's own claims only (does NOT contain CLM-9999, or returns [])
     alt Requested CLM-9999 missing (other claims exist on policy)
-        Reg-->>Graph: {"ok":true, "claims":[...], "note":"Claim CLM-9999 was not found; returning all claims on policy."} (updates={})
+        Reg-->>Graph: ok=true, claims=[...], note="Claim CLM-9999 not found - returning all claims on policy"
         Graph-->>Main: Pass 2: Explains CLM-9999 isn't on file & lists caller's actual claims
     else Zero claims exist on caller's policy
         Reg-->>Graph: {"ok":true, "claims":[], "count":0} (updates={})
@@ -595,7 +595,7 @@ sequenceDiagram
     MMS->>Reg: Mutate shared session.state in-place (photo_decision_made=True, append history)
     MMS-->>Twilio: session.send_text(format_spoken_vision_summary()) + arm_silence()
     MMS->>UI: SSE photo_attached + stage_changed -> Thumbnail + tags appear live!
-    MMS-->>Twilio: 200 OK <Response/> (empty TwiML — avoids A2P outbound SMS)
+    MMS-->>Twilio: 200 OK empty TwiML Response (avoids A2P outbound SMS)
 ```
 
 | Step | Component (`file :: method`) | What Happens Technically | LLM / DB / Frontend Effect |
