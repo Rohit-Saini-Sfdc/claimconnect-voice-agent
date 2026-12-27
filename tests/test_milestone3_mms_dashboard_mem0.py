@@ -516,3 +516,146 @@ def test_exact_usage_metadata_accumulates_across_tool_rounds_and_telemetry(tmp_p
 
     asyncio.run(_run())
 
+
+def test_out_of_call_mms_routes_by_claim_number_caption_and_enforces_owner(tmp_path: Path):
+    """Out-of-call MMS with CLM-XXXX caption attaches to that exact claim owned by caller."""
+    from datetime import datetime, timedelta, timezone
+    from app.services.policy_service import load_or_provision_caller_policy
+
+    async def _run():
+        settings = _settings(tmp_path)
+        db = Database(settings.database_url)
+        await db.init_db()
+        try:
+            phone = "+15553334444"
+            other_phone = "+15559990000"
+            async with db.session() as sess:
+                await seed_baseline_data(sess)
+                ctx = await load_or_provision_caller_policy(sess, phone)
+                other_ctx = await load_or_provision_caller_policy(sess, other_phone)
+                now = datetime.now(timezone.utc)
+                c1 = Claim(
+                    claim_id="claim-1001",
+                    claim_number="CLM-1001",
+                    policy_id=ctx["policy_id"],
+                    caller_phone=phone,
+                    call_sid="CA-1",
+                    status="submitted",
+                    created_at=now - timedelta(hours=2),
+                    updated_at=now - timedelta(hours=2),
+                )
+                c2 = Claim(
+                    claim_id="claim-1002",
+                    claim_number="CLM-1002",
+                    policy_id=ctx["policy_id"],
+                    caller_phone=phone,
+                    call_sid="CA-2",
+                    status="submitted",
+                    created_at=now,
+                    updated_at=now,
+                )
+                c_other = Claim(
+                    claim_id="claim-9999",
+                    claim_number="CLM-9999",
+                    policy_id=other_ctx["policy_id"],
+                    caller_phone=other_phone,
+                    call_sid="CA-9",
+                    status="submitted",
+                    created_at=now,
+                    updated_at=now,
+                )
+                sess.add_all([c1, c2, c_other])
+
+            reg = ActiveCallRegistry()
+            bus = DashboardEventBus()
+            vision = FakeVisionAnalyzer()
+
+            # Caption referencing another caller's CLM-9999 MUST NOT attach to CLM-9999
+            # (falls back to caller's own most recently updated claim: claim-1002)
+            res_other = await process_inbound_photo(
+                from_phone=phone,
+                image_bytes=TINY_PNG,
+                mime_type="image/png",
+                message_sid="MM-CAP-OTHER",
+                db=db,
+                settings=settings,
+                call_registry=reg,
+                event_bus=bus,
+                vision=vision,
+                caption_text="CLM-9999",
+            )
+            assert res_other["ok"] is True
+            assert res_other["photo"]["claim_id"] == "claim-1002"
+
+            # Explicit caption "clm-1001" picks older CLM-1001 over newer CLM-1002
+            res_explicit = await process_inbound_photo(
+                from_phone=phone,
+                image_bytes=TINY_PNG,
+                mime_type="image/png",
+                message_sid="MM-CAP-1",
+                db=db,
+                settings=settings,
+                call_registry=reg,
+                event_bus=bus,
+                vision=vision,
+                caption_text="Here is the rear bumper photo for clm-1001",
+            )
+            assert res_explicit["ok"] is True
+            assert res_explicit["photo"]["claim_id"] == "claim-1001"
+        finally:
+            await db.dispose()
+
+    asyncio.run(_run())
+
+
+def test_mid_call_plain_sms_without_photo_nudges_active_caller(tmp_path: Path):
+    """Mid-call POST /mms with NumMedia=0 speaks a polite nudge over the active call WS."""
+    from fastapi import FastAPI
+    from app.telephony.mms_routes import NO_PHOTO_SMS_NUDGE, build_mms_router
+
+    settings = _settings(tmp_path)
+    reg = ActiveCallRegistry()
+    bus = DashboardEventBus()
+    spoken: list[str] = []
+
+    async def _send(text: str) -> None:
+        spoken.append(text)
+
+    st = initial_call_state("CA-SMS-NUDGE", "+15552223333")
+    st["is_verified"] = True
+    session = LiveCallSession(
+        call_sid="CA-SMS-NUDGE",
+        caller_phone="+15552223333",
+        state=st,
+        send_text=_send,
+        cancel_silence=lambda: None,
+        arm_silence=lambda _is_wrapup, _text: None,
+    )
+    reg.register(session)
+
+    mini_app = FastAPI()
+    mini_app.include_router(
+        build_mms_router(
+            get_settings=lambda: settings,
+            ensure_db=AsyncMock(),
+            get_call_registry=lambda: reg,
+            get_event_bus=lambda: bus,
+            get_vision=lambda _s: FakeVisionAnalyzer(),
+        )
+    )
+
+    with TestClient(mini_app) as client:
+        resp = client.post(
+            "/mms",
+            data={
+                "From": "+15552223333",
+                "MessageSid": "SM-NOPHOTO-1",
+                "NumMedia": "0",
+                "Body": "Hi",
+            },
+        )
+        assert resp.status_code == 200
+        assert spoken == [NO_PHOTO_SMS_NUDGE]
+        assert any("didn't see a photo attached" in t["text"] for t in session.transcript)
+
+

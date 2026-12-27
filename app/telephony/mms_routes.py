@@ -29,6 +29,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+import re
 from typing import Any
 import uuid
 
@@ -63,8 +64,21 @@ ALLOWED_IMAGE_MIMES: dict[str, str] = {
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_PHOTOS_PER_CLAIM = 5
 ANTI_DEAD_AIR_FILLER = "Got your photo — give me just a second to take a look."
+NO_PHOTO_SMS_NUDGE = (
+    "I received your text, though I didn't see a photo attached. "
+    "Feel free to attach a damage image or we can keep going without one."
+)
+CLAIM_NUMBER_RE = re.compile(r"\b(CLM-\d{4,})\b", re.IGNORECASE)
 
 EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response/>'
+
+
+def extract_claim_number_hint(body: str | None) -> str | None:
+    """Return an explicit CLM-XXXX claim number from an MMS caption, if present."""
+    if not body:
+        return None
+    m = CLAIM_NUMBER_RE.search(body)
+    return m.group(1).upper() if m else None
 
 
 async def download_twilio_media(
@@ -94,6 +108,7 @@ async def process_inbound_photo(
     call_registry: ActiveCallRegistry,
     event_bus: DashboardEventBus,
     vision: VisionAnalyzer,
+    caption_text: str | None = None,
 ) -> dict[str, Any]:
     """Attach an image to an active verified call (mid-call bridge) or caller's latest open claim."""
     normalized_phone = normalize_phone(from_phone)
@@ -157,17 +172,31 @@ async def process_inbound_photo(
                 session.state["draft_claim_id"] = claim_row.claim_id
             target_claim_id = claim_row.claim_id
         else:
-            # Out-of-call MMS: attach to caller's latest open claim or draft
-            claim_row = (
-                await sess.execute(
-                    select(Claim)
-                    .where(
-                        Claim.caller_phone == normalized_phone,
-                        Claim.status != "closed",
+            # Out-of-call MMS: check explicit CLM-XXXX caption first (scoped strictly
+            # to this caller's phone), then fall back to most recently updated open claim.
+            claim_row = None
+            requested_claim_num = extract_claim_number_hint(caption_text)
+            if requested_claim_num:
+                claim_row = (
+                    await sess.execute(
+                        select(Claim).where(
+                            Claim.caller_phone == normalized_phone,
+                            Claim.claim_number == requested_claim_num,
+                            Claim.status != "closed",
+                        )
                     )
-                    .order_by(desc(Claim.updated_at))
-                )
-            ).scalars().first()
+                ).scalar_one_or_none()
+            if claim_row is None:
+                claim_row = (
+                    await sess.execute(
+                        select(Claim)
+                        .where(
+                            Claim.caller_phone == normalized_phone,
+                            Claim.status != "closed",
+                        )
+                        .order_by(desc(Claim.updated_at))
+                    )
+                ).scalars().first()
             if claim_row is None:
                 return {
                     "ok": False,
@@ -338,18 +367,59 @@ def build_mms_router(
 
         from_phone = params.get("From", "")
         message_sid = params.get("MessageSid", "")
+        body_text = params.get("Body", "").strip()
         try:
             num_media = int(params.get("NumMedia", "0"))
         except ValueError:
             num_media = 0
 
+        registry = get_call_registry()
+        bus = get_event_bus()
+
         if num_media <= 0:
-            logger.info("Inbound SMS with no media ignored on /mms | from=%s", mask_phone(from_phone))
+            normalized = normalize_phone(from_phone)
+            active_session = registry.get_by_phone(normalized)
+            if active_session is not None:
+                active_session.cancel_silence()
+                if active_session.state.get("is_verified", False):
+                    nudge = NO_PHOTO_SMS_NUDGE
+                else:
+                    nudge = (
+                        "I received your text — once we finish verifying your identity, "
+                        "feel free to attach a damage photo or we can keep going."
+                    )
+                active_session.transcript.append(
+                    {
+                        "speaker": "caller",
+                        "text": "[Sent SMS without photo attachment]",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                active_session.transcript.append(
+                    {
+                        "speaker": "sarah",
+                        "text": nudge,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                try:
+                    await active_session.send_text(nudge)
+                    active_session.arm_silence(False, nudge)
+                except Exception as exc:
+                    logger.warning("Failed pushing plain-SMS nudge on active WS: %s", exc)
+                bus.publish("stage_changed", active_session.to_dashboard_dict())
+                logger.info(
+                    "Inbound plain SMS nudged active caller on /mms | from=%s",
+                    mask_phone(from_phone),
+                )
+            else:
+                logger.info(
+                    "Inbound SMS with no media ignored on /mms | from=%s",
+                    mask_phone(from_phone),
+                )
             return Response(content=EMPTY_TWIML, media_type="application/xml")
 
         db = await ensure_db(settings)
-        registry = get_call_registry()
-        bus = get_event_bus()
         vision = get_vision(settings)
 
         for idx in range(min(num_media, MAX_PHOTOS_PER_CLAIM)):
@@ -373,6 +443,7 @@ def build_mms_router(
                 call_registry=registry,
                 event_bus=bus,
                 vision=vision,
+                caption_text=body_text,
             )
 
         return Response(content=EMPTY_TWIML, media_type="application/xml")
