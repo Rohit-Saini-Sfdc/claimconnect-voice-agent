@@ -33,8 +33,44 @@ from typing import Any
 from sqlalchemy import desc, select
 
 from app.db.database import Database
-from app.db.models import CallTelemetry, Claim
+from app.db.models import CallbackRequest, CallTelemetry, Claim
 from app.db.seed import mask_phone
+
+_CALLBACK_REASON_LABELS: dict[str, str] = {
+    "safety_escalation": "Safety Escalation",
+    "auth_failed": "Auth Callback",
+    "not_authorized": "Not Authorized",
+}
+
+
+def _iso_utc(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
+def _resolve_call_outcome(
+    call_sid: str,
+    is_active: bool,
+    claim_num_by_sid: dict[str, str],
+    draft_sids: set[str],
+    callback_reason_by_sid: dict[str, str],
+) -> tuple[str | None, str]:
+    claim_num = claim_num_by_sid.get(call_sid)
+    if claim_num:
+        return claim_num, claim_num
+    cb_reason = callback_reason_by_sid.get(call_sid)
+    if cb_reason:
+        return None, _CALLBACK_REASON_LABELS.get(
+            cb_reason, cb_reason.replace("_", " ").title()
+        )
+    if call_sid in draft_sids:
+        return None, "Draft Saved"
+    if is_active:
+        return None, "In Progress"
+    return None, "Status / Inquiry"
 
 # Approximate per-1M token pricing (USD) for dashboard cost estimation (not a billing statement).
 MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {
@@ -202,13 +238,14 @@ class CallMetricsTracker:
             "caller_phone_masked": mask_phone(self.caller_phone),
             "provider": self.provider,
             "model": self.model,
-            "started_at": self.started_at.isoformat(),
-            "ended_at": datetime.now(timezone.utc).isoformat() if ended else None,
+            "started_at": _iso_utc(self.started_at),
+            "ended_at": _iso_utc(datetime.now(timezone.utc)) if ended else None,
             "duration_sec": self.duration_sec,
             "ttft_avg_ms": self.ttft_avg_ms,
             "last_ttft_ms": round(self.ttft_samples_ms[-1], 1) if self.ttft_samples_ms else 0.0,
             "responses_completed": self.responses_completed,
             "responses_interrupted": self.responses_interrupted,
+            "total_responses": self.responses_completed + self.responses_interrupted,
             "tools_succeeded": self.tools_succeeded,
             "tools_failed": self.tools_failed,
             "input_tokens": self.input_tokens,
@@ -254,7 +291,11 @@ class CallMetricsTracker:
             await sess.flush()
 
 
-async def list_recent_telemetry(db: Database, limit: int = 20) -> list[dict[str, Any]]:
+async def list_recent_telemetry(
+    db: Database,
+    limit: int = 20,
+    active_call_sids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     async with db.session() as sess:
         rows = (
             await sess.execute(
@@ -262,41 +303,78 @@ async def list_recent_telemetry(db: Database, limit: int = 20) -> list[dict[str,
             )
         ).scalars().all()
         call_sids = [r.call_sid for r in rows]
-        submitted_sids: set[str] = set()
+        claim_num_by_sid: dict[str, str] = {}
+        draft_sids: set[str] = set()
+        callback_reason_by_sid: dict[str, str] = {}
         if call_sids:
             claim_rows = (
                 await sess.execute(
-                    select(Claim.call_sid).where(
-                        Claim.call_sid.in_(call_sids),
-                        Claim.claim_number.is_not(None),
-                    )
+                    select(Claim.call_sid, Claim.claim_number, Claim.status)
+                    .where(Claim.call_sid.in_(call_sids))
+                    .order_by(desc(Claim.updated_at))
                 )
-            ).scalars().all()
-            submitted_sids = set(claim_rows)
-    return [
-        {
-            "call_sid": r.call_sid,
-            "caller_phone_masked": r.caller_phone_masked,
-            "provider": r.provider,
-            "model": r.model,
-            "started_at": r.started_at.isoformat() if r.started_at else None,
-            "ended_at": r.ended_at.isoformat() if r.ended_at else None,
-            "duration_sec": r.duration_sec,
-            "ttft_avg_ms": r.ttft_avg_ms,
-            "responses_completed": r.responses_completed,
-            "responses_interrupted": r.responses_interrupted,
-            "tools_succeeded": r.tools_succeeded,
-            "tools_failed": r.tools_failed,
-            "input_tokens": r.input_tokens,
-            "cached_tokens": r.cached_tokens,
-            "cached_pct": round((r.cached_tokens / r.input_tokens) * 100.0, 1)
-            if (r.input_tokens or 0) > 0
-            else 0.0,
-            "output_tokens": r.output_tokens,
-            "total_tokens": (r.input_tokens or 0) + (r.output_tokens or 0),
-            "claim_created": r.call_sid in submitted_sids,
-            "estimated_cost_usd": r.estimated_cost_usd,
-            "langsmith_run_url": r.langsmith_run_url,
-        }
-        for r in rows
-    ]
+            ).all()
+            for sid, claim_num, status in claim_rows:
+                if claim_num and sid not in claim_num_by_sid:
+                    claim_num_by_sid[sid] = claim_num
+                elif status == "draft":
+                    draft_sids.add(sid)
+
+            cb_rows = (
+                await sess.execute(
+                    select(CallbackRequest.call_sid, CallbackRequest.reason)
+                    .where(CallbackRequest.call_sid.in_(call_sids))
+                    .order_by(desc(CallbackRequest.created_at))
+                )
+            ).all()
+            for sid, reason in cb_rows:
+                if sid not in callback_reason_by_sid and reason:
+                    callback_reason_by_sid[sid] = reason
+
+    result: list[dict[str, Any]] = []
+    for r in rows:
+        is_active = (
+            r.call_sid in active_call_sids
+            if active_call_sids is not None
+            else (r.ended_at is None)
+        )
+        claim_num, call_outcome = _resolve_call_outcome(
+            r.call_sid,
+            is_active,
+            claim_num_by_sid,
+            draft_sids,
+            callback_reason_by_sid,
+        )
+        completed = r.responses_completed or 0
+        interrupted = r.responses_interrupted or 0
+        result.append(
+            {
+                "call_sid": r.call_sid,
+                "caller_phone_masked": r.caller_phone_masked,
+                "provider": r.provider,
+                "model": r.model,
+                "started_at": _iso_utc(r.started_at),
+                "ended_at": _iso_utc(r.ended_at),
+                "in_progress": is_active,
+                "duration_sec": r.duration_sec,
+                "ttft_avg_ms": r.ttft_avg_ms,
+                "responses_completed": completed,
+                "responses_interrupted": interrupted,
+                "total_responses": completed + interrupted,
+                "tools_succeeded": r.tools_succeeded,
+                "tools_failed": r.tools_failed,
+                "input_tokens": r.input_tokens,
+                "cached_tokens": r.cached_tokens,
+                "cached_pct": round((r.cached_tokens / r.input_tokens) * 100.0, 1)
+                if (r.input_tokens or 0) > 0
+                else 0.0,
+                "output_tokens": r.output_tokens,
+                "total_tokens": (r.input_tokens or 0) + (r.output_tokens or 0),
+                "claim_created": claim_num is not None,
+                "claim_number": claim_num,
+                "call_outcome": call_outcome,
+                "estimated_cost_usd": r.estimated_cost_usd,
+                "langsmith_run_url": r.langsmith_run_url,
+            }
+        )
+    return result

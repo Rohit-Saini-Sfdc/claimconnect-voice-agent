@@ -231,6 +231,26 @@
       cursor: pointer; font-weight: 700; font-size: 0.92rem; list-style: none;
       display: flex; justify-content: space-between; align-items: center;
     }
+    .tel-toolbar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 8px; margin-bottom: 8px;
+    }
+    .tel-toggle {
+      display: inline-flex; background: #0d1429; border: 1px solid var(--border);
+      border-radius: 8px; padding: 2px; gap: 2px;
+    }
+    .tel-toggle-btn {
+      background: transparent; color: var(--muted); border: none;
+      padding: 4px 10px; border-radius: 6px; font-size: 0.74rem; font-weight: 600; cursor: pointer;
+    }
+    .tel-toggle-btn.active {
+      background: var(--accent); color: #061024;
+    }
+    .tel-context {
+      font-size: 0.75rem; color: var(--muted); display: flex; flex-wrap: wrap;
+      align-items: center; gap: 6px;
+    }
+    .tel-table-wrap { overflow-x: auto; }
     .tel-kpi-grid {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
       gap: 8px; margin: 10px 0 12px;
@@ -505,7 +525,7 @@
         return;
       }
       list.innerHTML = items.map(c => `
-        <div class="queue-row ${c.claim_id === selectedClaimId ? 'selected' : ''}" onclick="inspectClaim('${esc(c.claim_id)}')">
+        <div class="queue-row ${c.claim_id === selectedClaimId ? 'selected' : ''}" onclick="inspectClaim('${esc(c.claim_id)}', { syncTelemetry: true })">
           <div class="row-top">
             <span class="claim-num">${esc(c.claim_number || 'DRAFT — Call Dropped')}</span>
             <span class="${badgeClass(c.status)}">${esc(c.status.replace('_', ' '))}</span>
@@ -520,7 +540,7 @@
         </div>`).join('');
     }
 
-    async function inspectClaim(claimId) {
+    async function inspectClaim(claimId, opts = {}) {
       selectedClaimId = claimId;
       renderQueue();
       const resp = await fetch('/api/claims/' + encodeURIComponent(claimId));
@@ -528,6 +548,14 @@
       const d = await resp.json();
       const c = d.claim;
       const pol = d.policy;
+
+      if (opts.syncTelemetry && c.call_sid) {
+        selectedTelemetrySid = c.call_sid;
+        telemetryViewMode = 'selected';
+        if (latestTelemetryRows.length) {
+          renderTelemetry(latestTelemetryRows);
+        }
+      }
 
       document.getElementById('inspector-sub').textContent = (c.claim_number || 'Draft') + ' · ' + c.caller_phone_masked;
 
@@ -630,6 +658,7 @@
     }
 
     let selectedTelemetrySid = null;
+    let telemetryViewMode = 'selected';
     let latestTelemetryRows = [];
 
     function fmtDuration(sec) {
@@ -643,6 +672,36 @@
       return Number(n || 0).toLocaleString();
     }
 
+    function fmtTime(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '—';
+      return d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    }
+
+    function outcomeBadgeHtml(t) {
+      const label = t.claim_number || t.call_outcome || (t.claim_created ? 'Claim Created' : 'Status / Inquiry');
+      if (t.claim_number || t.claim_created) return `<span class="badge b-approved">${esc(label)}</span>`;
+      if (label === 'Safety Escalation') return `<span class="badge b-danger">${esc(label)}</span>`;
+      if (label === 'Auth Callback' || label === 'Not Authorized') return `<span class="badge b-in_review">${esc(label)}</span>`;
+      if (label === 'In Progress') return `<span class="badge b-submitted">${esc(label)}</span>`;
+      if (label === 'Draft Saved') return `<span class="badge b-draft">${esc(label)}</span>`;
+      return `<span class="badge b-closed">${esc(label)}</span>`;
+    }
+
+    function outcomeColor(t) {
+      const label = t.claim_number || t.call_outcome || '';
+      if (t.claim_number || t.claim_created) return 'var(--green)';
+      if (label === 'Safety Escalation') return 'var(--red)';
+      if (label === 'Auth Callback' || label === 'Not Authorized') return 'var(--amber)';
+      return 'var(--text)';
+    }
+
+    function setTelemetryViewMode(mode) {
+      telemetryViewMode = mode === 'all' ? 'all' : 'selected';
+      renderTelemetry(latestTelemetryRows);
+    }
+
     function renderTelemetry(rows) {
       latestTelemetryRows = rows || [];
       const box = document.getElementById('telemetry-body');
@@ -652,18 +711,98 @@
       }
       const active = latestTelemetryRows.find(r => r.call_sid === selectedTelemetrySid) || latestTelemetryRows[0];
       selectedTelemetrySid = active.call_sid;
-      const totalTok = Number(active.total_tokens ?? ((active.input_tokens || 0) + (active.output_tokens || 0)));
-      const cachedPct = Number(active.cached_pct ?? (active.input_tokens ? ((active.cached_tokens || 0) / active.input_tokens) * 100 : 0));
 
-      box.innerHTML = `
-        <div style="font-size:0.75rem;color:var(--muted);margin-bottom:4px;">
-          Selected Call: <strong style="color:var(--text)">${esc(active.caller_phone_masked)}</strong> · ${esc(active.model)}
-        </div>
-        <div class="tel-kpi-grid">
+      let kpiHtml = '';
+      let contextHtml = '';
+
+      if (telemetryViewMode === 'all') {
+        let sumCompleted = 0, sumInterrupted = 0, sumToolsOk = 0, sumToolsFail = 0;
+        let sumDuration = 0, sumInput = 0, sumCached = 0, sumOutput = 0, sumCost = 0;
+        let claimsCount = 0, ttftWeightedNum = 0, ttftWeightedDen = 0;
+        for (const r of latestTelemetryRows) {
+          const comp = Number(r.responses_completed || 0);
+          const intr = Number(r.responses_interrupted || 0);
+          sumCompleted += comp;
+          sumInterrupted += intr;
+          sumToolsOk += Number(r.tools_succeeded || 0);
+          sumToolsFail += Number(r.tools_failed || 0);
+          sumDuration += Number(r.duration_sec || 0);
+          sumInput += Number(r.input_tokens || 0);
+          sumCached += Number(r.cached_tokens || 0);
+          sumOutput += Number(r.output_tokens || 0);
+          sumCost += Number(r.estimated_cost_usd || 0);
+          if (r.claim_created) claimsCount += 1;
+          const ttft = Number(r.ttft_avg_ms || 0);
+          if (ttft > 0) {
+            const w = comp > 0 ? comp : 1;
+            ttftWeightedNum += ttft * w;
+            ttftWeightedDen += w;
+          }
+        }
+        const sumResponses = sumCompleted + sumInterrupted;
+        const sumTotalTok = sumInput + sumOutput;
+        const allCachedPct = sumInput > 0 ? (sumCached / sumInput) * 100 : 0;
+        const avgTtftAll = ttftWeightedDen > 0 ? Math.round(ttftWeightedNum / ttftWeightedDen) : 0;
+
+        contextHtml = `Showing combined rollup across <strong style="color:var(--text)">${latestTelemetryRows.length}</strong> recorded call${latestTelemetryRows.length === 1 ? '' : 's'}`;
+        kpiHtml = `
           <div class="tel-kpi">
             <div class="tel-kpi-label">LLM Responses</div>
-            <div class="tel-kpi-val">${fmtNum(active.responses_completed)}</div>
-            <div class="tel-kpi-sub">${fmtNum(active.responses_completed)} completed · ${fmtNum(active.responses_interrupted)} interrupted</div>
+            <div class="tel-kpi-val">${fmtNum(sumResponses)}</div>
+            <div class="tel-kpi-sub">${fmtNum(sumCompleted)} completed · ${fmtNum(sumInterrupted)} interrupted</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Tool Calls</div>
+            <div class="tel-kpi-val">${fmtNum(sumToolsOk + sumToolsFail)}</div>
+            <div class="tel-kpi-sub">${fmtNum(sumToolsOk)} succeeded · ${fmtNum(sumToolsFail)} failed</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Total Duration</div>
+            <div class="tel-kpi-val">${fmtDuration(sumDuration)}</div>
+            <div class="tel-kpi-sub">weighted avg TTFT ${fmtNum(avgTtftAll)}ms</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Claims Created</div>
+            <div class="tel-kpi-val" style="color:${claimsCount > 0 ? 'var(--green)' : 'var(--muted)'}">${fmtNum(claimsCount)} / ${fmtNum(latestTelemetryRows.length)}</div>
+            <div class="tel-kpi-sub">${claimsCount === 1 ? '1 submitted claim' : claimsCount + ' submitted claims'}</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Input Tokens</div>
+            <div class="tel-kpi-val">${fmtNum(sumInput)}</div>
+            <div class="tel-kpi-sub">all calls combined</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Cached Input</div>
+            <div class="tel-kpi-val">${fmtNum(sumCached)}</div>
+            <div class="tel-kpi-sub">${allCachedPct.toFixed(1)}% of input</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Output Tokens</div>
+            <div class="tel-kpi-val">${fmtNum(sumOutput)}</div>
+            <div class="tel-kpi-sub">LLM → Twilio TTS</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Total Tokens</div>
+            <div class="tel-kpi-val">${fmtNum(sumTotalTok)}</div>
+            <div class="tel-kpi-sub">Est. cost $${sumCost.toFixed(5)}</div>
+          </div>`;
+      } else {
+        const comp = Number(active.responses_completed || 0);
+        const intr = Number(active.responses_interrupted || 0);
+        const totalResp = Number(active.total_responses ?? (comp + intr));
+        const totalTok = Number(active.total_tokens ?? ((active.input_tokens || 0) + (active.output_tokens || 0)));
+        const cachedPct = Number(active.cached_pct ?? (active.input_tokens ? ((active.cached_tokens || 0) / active.input_tokens) * 100 : 0));
+        const outcomeLabel = active.claim_number || active.call_outcome || (active.claim_created ? 'Claim Created' : 'Status / Inquiry');
+
+        contextHtml = `
+          <span>Selected Call: <strong style="color:var(--text)">${esc(active.caller_phone_masked)}</strong></span>
+          ${outcomeBadgeHtml(active)}
+          <span>· ${esc(fmtTime(active.started_at))} · ${esc(active.model)}</span>`;
+        kpiHtml = `
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">LLM Responses</div>
+            <div class="tel-kpi-val">${fmtNum(totalResp)}</div>
+            <div class="tel-kpi-sub">${fmtNum(comp)} completed · ${fmtNum(intr)} interrupted</div>
           </div>
           <div class="tel-kpi">
             <div class="tel-kpi-label">Tool Calls</div>
@@ -676,9 +815,9 @@
             <div class="tel-kpi-sub">avg TTFT ${fmtNum(Math.round(active.ttft_avg_ms || 0))}ms</div>
           </div>
           <div class="tel-kpi">
-            <div class="tel-kpi-label">New Claim Created</div>
-            <div class="tel-kpi-val" style="color:${active.claim_created ? 'var(--ok)' : 'var(--muted)'}">${active.claim_created ? 'Yes' : 'No'}</div>
-            <div class="tel-kpi-sub">${active.ended_at ? 'Call ended' : 'In progress'}</div>
+            <div class="tel-kpi-label">Call Outcome</div>
+            <div class="tel-kpi-val" style="color:${outcomeColor(active)}">${esc(outcomeLabel)}</div>
+            <div class="tel-kpi-sub">${active.in_progress ? 'In progress' : 'Call ended'} · ${esc(fmtTime(active.started_at))}</div>
           </div>
           <div class="tel-kpi">
             <div class="tel-kpi-label">Input Tokens</div>
@@ -699,39 +838,56 @@
             <div class="tel-kpi-label">Total Tokens</div>
             <div class="tel-kpi-val">${fmtNum(totalTok)}</div>
             <div class="tel-kpi-sub">Est. cost $${Number(active.estimated_cost_usd || 0).toFixed(5)}</div>
+          </div>`;
+      }
+
+      box.innerHTML = `
+        <div class="tel-toolbar">
+          <div class="tel-toggle">
+            <button class="tel-toggle-btn ${telemetryViewMode === 'selected' ? 'active' : ''}" onclick="setTelemetryViewMode('selected')">Selected Call</button>
+            <button class="tel-toggle-btn ${telemetryViewMode === 'all' ? 'active' : ''}" onclick="setTelemetryViewMode('all')">All Calls (${latestTelemetryRows.length})</button>
           </div>
+          <div class="tel-context">${contextHtml}</div>
         </div>
-        <table class="tel-table">
-          <thead>
-            <tr>
-              <th>Caller</th><th>Model</th><th>Duration</th><th>Avg TTFT</th><th>Turns / Int.</th><th>Tools</th><th>Claim</th><th>In / Cached / Out (Total)</th><th>Est. Cost</th><th>Trace</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${latestTelemetryRows.map(t => {
-              const tot = Number(t.total_tokens ?? ((t.input_tokens || 0) + (t.output_tokens || 0)));
-              const cp = Number(t.cached_pct ?? (t.input_tokens ? ((t.cached_tokens || 0) / t.input_tokens) * 100 : 0));
-              const sel = t.call_sid === selectedTelemetrySid ? 'selected' : '';
-              return `
-              <tr class="${sel}" onclick="selectTelemetryCall('${esc(t.call_sid)}')">
-                <td>${esc(t.caller_phone_masked)}</td>
-                <td>${esc(t.model)}</td>
-                <td>${fmtDuration(t.duration_sec)}</td>
-                <td>${fmtNum(Math.round(t.ttft_avg_ms || 0))}ms</td>
-                <td>${fmtNum(t.responses_completed)} / ${fmtNum(t.responses_interrupted)}</td>
-                <td>${fmtNum(t.tools_succeeded)} / ${fmtNum(t.tools_failed)}</td>
-                <td>${t.claim_created ? '<span style="color:var(--ok);font-weight:700">Yes</span>' : 'No'}</td>
-                <td>${fmtNum(t.input_tokens)} / ${cp.toFixed(0)}% / ${fmtNum(t.output_tokens)} (${fmtNum(tot)})</td>
-                <td>$${Number(t.estimated_cost_usd || 0).toFixed(5)}</td>
-                <td>${t.langsmith_run_url ? `<a href="${esc(t.langsmith_run_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--accent)">LangSmith ↗</a>` : '<span style="color:var(--muted)">Local</span>'}</td>
-              </tr>`;
-            }).join('')}
-          </tbody>
-        </table>`;
+        <div class="tel-kpi-grid">${kpiHtml}</div>
+        <div class="tel-table-wrap">
+          <table class="tel-table">
+            <thead>
+              <tr>
+                <th>Started</th><th>Caller</th><th>Outcome</th><th>Model</th><th>Duration</th><th>Avg TTFT</th><th>Resp (Done/Int)</th><th>Tools</th><th>In / Cached / Out (Total)</th><th>Est. Cost</th><th>Trace</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${latestTelemetryRows.map(t => {
+                const comp = Number(t.responses_completed || 0);
+                const intr = Number(t.responses_interrupted || 0);
+                const totResp = Number(t.total_responses ?? (comp + intr));
+                const tot = Number(t.total_tokens ?? ((t.input_tokens || 0) + (t.output_tokens || 0)));
+                const cp = Number(t.cached_pct ?? (t.input_tokens ? ((t.cached_tokens || 0) / t.input_tokens) * 100 : 0));
+                const sel = (telemetryViewMode === 'selected' && t.call_sid === selectedTelemetrySid) ? 'selected' : '';
+                return `
+                <tr class="${sel}" onclick="selectTelemetryCall('${esc(t.call_sid)}')">
+                  <td style="white-space:nowrap;">${esc(fmtTime(t.started_at))}</td>
+                  <td>${esc(t.caller_phone_masked)}</td>
+                  <td>${outcomeBadgeHtml(t)}</td>
+                  <td>${esc(t.model)}</td>
+                  <td>${fmtDuration(t.duration_sec)}</td>
+                  <td>${fmtNum(Math.round(t.ttft_avg_ms || 0))}ms</td>
+                  <td>${fmtNum(totResp)} <span style="color:var(--muted)">(${fmtNum(comp)}/${fmtNum(intr)})</span></td>
+                  <td>${fmtNum(t.tools_succeeded)} / ${fmtNum(t.tools_failed)}</td>
+                  <td>${fmtNum(t.input_tokens)} / ${cp.toFixed(0)}% / ${fmtNum(t.output_tokens)} (${fmtNum(tot)})</td>
+                  <td>$${Number(t.estimated_cost_usd || 0).toFixed(5)}</td>
+                  <td>${t.langsmith_run_url ? `<a href="${esc(t.langsmith_run_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--accent)">LangSmith ↗</a>` : '<span style="color:var(--muted)">Local</span>'}</td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>`;
     }
 
     function selectTelemetryCall(callSid) {
       selectedTelemetrySid = callSid;
+      telemetryViewMode = 'selected';
       renderTelemetry(latestTelemetryRows);
     }
 

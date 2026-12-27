@@ -406,8 +406,19 @@ def test_dashboard_1click_status_toggle_out_of_call_mms_mem0_and_telemetry(tmp_p
         call1_tel = next(t for t in tel if t["call_sid"] == "CA-M3-CALL1")
         assert call1_tel["responses_completed"] >= 7
         assert call1_tel["responses_interrupted"] == 1
+        assert call1_tel["total_responses"] == (
+            call1_tel["responses_completed"] + call1_tel["responses_interrupted"]
+        )
+        assert call1_tel["claim_created"] is True
+        assert call1_tel["claim_number"] == "CLM-1001"
+        assert call1_tel["call_outcome"] == "CLM-1001"
         assert call1_tel["tools_succeeded"] >= 5
         assert call1_tel["estimated_cost_usd"] >= 0.0
+
+        call2_tel = next(t for t in tel if t["call_sid"] == "CA-M3-CALL2")
+        assert call2_tel["claim_created"] is False
+        assert call2_tel["claim_number"] is None
+        assert call2_tel["call_outcome"] == "Status / Inquiry"
 
 
 def test_best_effort_sms_receipt_handles_twilio_30034_without_crashing(tmp_path: Path):
@@ -766,5 +777,90 @@ def test_dashboard_delete_photo_removes_db_row_and_disk_file(tmp_path: Path):
             assert detail["claim"]["photo_evidence_status"] == "pending"
     finally:
         asyncio.run(db.dispose())
+
+
+def test_list_recent_telemetry_enriches_outcomes_and_total_responses(tmp_path: Path):
+    """DR-07: list_recent_telemetry returns claim_number, callback outcomes, drafts, and total_responses."""
+    from app.db.models import CallbackRequest
+    from app.services.policy_service import load_or_provision_caller_policy
+    from app.services.telemetry_service import CallMetricsTracker, list_recent_telemetry
+
+    async def _run():
+        settings = _settings(tmp_path)
+        db = Database(settings.database_url)
+        await db.init_db()
+        try:
+            phone = "+15558881111"
+            async with db.session() as sess:
+                await seed_baseline_data(sess)
+                ctx = await load_or_provision_caller_policy(sess, phone)
+                sess.add_all(
+                    [
+                        Claim(
+                            claim_id="c-sub",
+                            claim_number="CLM-1042",
+                            policy_id=ctx["policy_id"],
+                            caller_phone=phone,
+                            call_sid="CA-TEL-CLAIM",
+                            status="submitted",
+                        ),
+                        Claim(
+                            claim_id="c-draft",
+                            claim_number=None,
+                            policy_id=ctx["policy_id"],
+                            caller_phone=phone,
+                            call_sid="CA-TEL-DRAFT",
+                            status="draft",
+                        ),
+                        CallbackRequest(
+                            call_sid="CA-TEL-SAFE",
+                            caller_phone=phone,
+                            reason="safety_escalation",
+                            notes="911 advised",
+                        ),
+                    ]
+                )
+
+            for sid, comp, intr, ended in [
+                ("CA-TEL-CLAIM", 10, 2, True),
+                ("CA-TEL-SAFE", 1, 0, True),
+                ("CA-TEL-DRAFT", 4, 1, True),
+                ("CA-TEL-INQ", 3, 1, True),
+                ("CA-TEL-LIVE", 2, 0, False),
+            ]:
+                tr = CallMetricsTracker(
+                    call_sid=sid,
+                    caller_phone=phone,
+                    provider="gemini",
+                    model="gemini-3.1-flash-lite",
+                    responses_completed=comp,
+                    responses_interrupted=intr,
+                )
+                await tr.persist(db, ended=ended)
+
+            rows = {r["call_sid"]: r for r in await list_recent_telemetry(db, limit=10)}
+            assert rows["CA-TEL-CLAIM"]["claim_number"] == "CLM-1042"
+            assert rows["CA-TEL-CLAIM"]["call_outcome"] == "CLM-1042"
+            assert rows["CA-TEL-CLAIM"]["claim_created"] is True
+            assert rows["CA-TEL-CLAIM"]["total_responses"] == 12
+            assert rows["CA-TEL-CLAIM"]["started_at"].endswith("+00:00")
+
+            assert rows["CA-TEL-SAFE"]["claim_number"] is None
+            assert rows["CA-TEL-SAFE"]["call_outcome"] == "Safety Escalation"
+            assert rows["CA-TEL-SAFE"]["claim_created"] is False
+            assert rows["CA-TEL-SAFE"]["total_responses"] == 1
+
+            assert rows["CA-TEL-DRAFT"]["call_outcome"] == "Draft Saved"
+            assert rows["CA-TEL-DRAFT"]["total_responses"] == 5
+
+            assert rows["CA-TEL-INQ"]["call_outcome"] == "Status / Inquiry"
+            assert rows["CA-TEL-INQ"]["total_responses"] == 4
+
+            assert rows["CA-TEL-LIVE"]["call_outcome"] == "In Progress"
+            assert rows["CA-TEL-LIVE"]["total_responses"] == 2
+        finally:
+            await db.dispose()
+
+    asyncio.run(_run())
 
 

@@ -478,7 +478,8 @@ def build_dashboard_router(
         if is_langsmith_enabled(settings) and not get_cached_project_url(settings):
             await warm_langsmith_project_url(settings)
         db = await ensure_db(settings)
-        rows = await list_recent_telemetry(db, limit=25)
+        active_sids = {s.call_sid for s in get_call_registry().list_active()}
+        rows = await list_recent_telemetry(db, limit=25, active_call_sids=active_sids)
         for row in rows:
             row["langsmith_run_url"] = normalize_langsmith_trace_url(
                 settings, row.get("langsmith_run_url")
