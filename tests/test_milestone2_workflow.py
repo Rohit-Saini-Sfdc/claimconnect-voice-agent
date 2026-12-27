@@ -833,4 +833,88 @@ def test_record_incident_details_infers_incident_type_and_returns_single_next_fi
     asyncio.run(_run())
 
 
+def test_barge_in_cancellation_preserves_committed_stage_and_otp_state(tmp_path: Path):
+    """If a caller barges in mid-TTS on Turn 1, stage/intent/otp_sent stay committed so Turn 2 verifies cleanly."""
+
+    class _SlowMidStreamLLM:
+        provider = "mock"
+        model = "slow-mid-stream"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def stream_turn(
+            self,
+            messages: list[dict[str, str]],
+            system_prompt: str,
+            tools: list[ToolSpec] | None = None,
+        ):
+            self.calls += 1
+            tool_names = [t.name for t in (tools or [])]
+            if self.calls == 1:
+                yield TurnEvent(kind="text", text="Thanks for letting me know. I just sent a code")
+                await asyncio.sleep(5.0)
+                yield TurnEvent(kind="text", text=" to your phone.")
+                return
+            if "verify_caller_code" in tool_names:
+                yield TurnEvent(
+                    kind="tool_call",
+                    tool_name="verify_caller_code",
+                    tool_args={"code": "2468"},
+                )
+            elif "get_claim_status" in tool_names:
+                yield TurnEvent(kind="tool_call", tool_name="get_claim_status", tool_args={})
+            else:
+                yield TurnEvent(kind="text", text="Your claim is currently in review.")
+
+        async def stream_reply(self, messages, system_prompt):
+            yield "ok"
+
+    async def _run():
+        db, settings = await _init_db(tmp_path)
+        try:
+            llm = _SlowMidStreamLLM()
+            orch = ClaimWorkflowOrchestrator(db=db, llm=llm, settings=settings)
+            call_state = initial_call_state("CA-BARGE-1", "+15551110055")
+
+            first_token_seen = asyncio.Event()
+
+            async def _on_token(_chunk: str) -> None:
+                first_token_seen.set()
+
+            # Turn 1: "Existing claim." interrupted by a real task.cancel() mid-TTS stream!
+            turn1_task = asyncio.create_task(
+                orch.run_turn(
+                    call_state,
+                    "Existing claim.",
+                    on_token=_on_token,
+                    on_state_commit=call_state.update,
+                )
+            )
+            await asyncio.wait_for(first_token_seen.wait(), timeout=2.0)
+            turn1_task.cancel()
+            try:
+                await turn1_task
+            except asyncio.CancelledError:
+                pass
+
+            # Stage and intent MUST NOT have rolled back to GREETING_AND_INTENT!
+            assert call_state["intent"] == "claim_status"
+            assert call_state["stage"] == ClaimStage.IDENTITY_VERIFICATION.value
+
+            # Turn 2: Caller speaks verification code -> verify_caller_code IS bound and succeeds!
+            call_state = await orch.run_turn(
+                call_state,
+                "The verification code is 2468.",
+                on_state_commit=call_state.update,
+            )
+            assert call_state["is_verified"] is True
+            assert "verify_caller_code" in call_state["tools_called"]
+            assert "get_claim_status" in call_state["tools_called"]
+        finally:
+            await db.dispose()
+
+    asyncio.run(_run())
+
+
 

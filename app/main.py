@@ -542,6 +542,11 @@ async def conversation_relay_ws(ws: WebSocket):
                     streamed_parts.append(emit)
                     await send_json_safe({"type": "text", "token": emit, "last": False})
 
+        def on_state_commit(delta: dict[str, Any]) -> None:
+            call_state.update(delta)
+            if live_session is not None:
+                live_session.state = call_state
+
         try:
             turn_run_id = uuid.uuid4()
             turn_idx = (metrics.responses_completed + 1) if metrics is not None else 1
@@ -549,6 +554,7 @@ async def conversation_relay_ws(ws: WebSocket):
                 call_state,
                 user_text,
                 on_token=on_token,
+                on_state_commit=on_state_commit,
                 run_id=turn_run_id,
                 turn_index=turn_idx,
             )

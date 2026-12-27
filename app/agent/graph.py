@@ -56,6 +56,69 @@ logger = logging.getLogger("claimconnect.graph")
 _token_callback_var: ContextVar[Callable[[str], Awaitable[None]] | None] = ContextVar(
     "claimconnect_token_cb", default=None
 )
+_state_commit_var: ContextVar[Callable[[dict[str, Any]], None] | None] = ContextVar(
+    "claimconnect_state_commit", default=None
+)
+
+_DURABLE_STATE_KEYS: frozenset[str] = frozenset(
+    {
+        "stage",
+        "previous_stage",
+        "intent",
+        "safety_status",
+        "is_verified",
+        "verification_method",
+        "verification_attempts",
+        "otp_sent",
+        "policy_id",
+        "policy_number",
+        "policy_status",
+        "policy_effective_date",
+        "policy_expiration_date",
+        "holder_name",
+        "participant_role",
+        "can_manage_claims",
+        "available_vehicles",
+        "selected_vehicle_id",
+        "selected_vehicle_name",
+        "policy_in_force",
+        "policy_in_force_note",
+        "draft_claim_id",
+        "has_pending_draft",
+        "draft_summary_hint",
+        "incident_type",
+        "incident_date",
+        "incident_time",
+        "location",
+        "description",
+        "other_driver_involved",
+        "other_driver_info_collected",
+        "vehicle_drivable",
+        "photo_evidence_status",
+        "photo_decision_made",
+        "duplicate_checked",
+        "potential_duplicates",
+        "duplicate_confirmed_separate",
+        "confirmation_digest",
+        "summary_text",
+        "summary_read_back",
+        "submitted_claim_id",
+        "submitted_claim_number",
+        "submitted_claim_status",
+        "tools_called",
+        "last_tool_results",
+    }
+)
+
+
+def _commit_durable_updates(updates: dict[str, Any]) -> None:
+    """Push committed stage/tool mutations to live call state before streaming so barge-in never rolls them back."""
+    cb = _state_commit_var.get()
+    if cb is None or not updates:
+        return
+    durable = {k: v for k, v in updates.items() if k in _DURABLE_STATE_KEYS}
+    if durable:
+        cb(durable)
 
 MAX_TOOL_ROUNDS_PER_TURN = 3
 
@@ -512,6 +575,14 @@ class ClaimWorkflowOrchestrator:
                         else ClaimStage.IDENTITY_VERIFICATION.value
                     )
                     updates["stage"] = stage
+                    if (
+                        not is_verified
+                        and self.registry.verifier.twilio_verify_configured
+                        and not state.get("otp_sent", False)
+                        and not updates.get("otp_sent", False)
+                    ):
+                        otp_res = await self.registry.verifier.send_otp(caller_phone)
+                        updates["otp_sent"] = otp_res.sent
 
         # --- 3. GR-02 Hard Auth Lockout ---
         if stage == ClaimStage.AUTH_FAILED_CALLBACK.value or (
@@ -653,6 +724,7 @@ class ClaimWorkflowOrchestrator:
             final_view,
             twilio_verify_configured=self.registry.verifier.twilio_verify_configured,
         )
+        _commit_durable_updates(updates)
         return updates
 
     async def _agent_node(self, state: ClaimAgentState) -> dict[str, Any]:
@@ -889,6 +961,7 @@ class ClaimWorkflowOrchestrator:
         accumulated_updates["last_tool_results"] = results[-6:]
         accumulated_updates["tool_round"] = int(state.get("tool_round", 0)) + 1
         accumulated_updates["pending_tool_calls"] = []
+        _commit_durable_updates(accumulated_updates)
         return accumulated_updates
 
     async def _finalize_node(self, state: ClaimAgentState) -> dict[str, Any]:
@@ -933,6 +1006,7 @@ class ClaimWorkflowOrchestrator:
         user_message: str,
         *,
         on_token: Callable[[str], Awaitable[None]] | None = None,
+        on_state_commit: Callable[[dict[str, Any]], None] | None = None,
         run_id: uuid.UUID | None = None,
         turn_index: int = 0,
     ) -> ClaimAgentState:
@@ -970,9 +1044,11 @@ class ClaimWorkflowOrchestrator:
         )
 
         token = _token_callback_var.set(on_token)
+        commit_token = _state_commit_var.set(on_state_commit)
         try:
             result = await self._graph.ainvoke(turn_input, config=run_config)
         finally:
+            _state_commit_var.reset(commit_token)
             _token_callback_var.reset(token)
 
         reply = (result.get("reply_text") or "").strip()
