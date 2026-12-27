@@ -63,7 +63,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
    - Accept either spoken digits OR Conversation Relay `dtmf` keypad digits.
 2. **Fallback Method (Verbal / DTMF Policy PIN):**
    - Triggered automatically if: (a) Twilio Verify fails/is restricted (e.g., Trial account calling from an unverified number or landline), OR (b) caller asks for PIN fallback.
-   - Demo fallback PIN (displayed on the Judge Quick-Start Strip `DR-06`): configurable env value (e.g., `2468`) or last 4 digits of the caller's phone number.
+   - Demo fallback PIN: configured privately via `DEMO_FALLBACK_PIN` in Railway Variables (never hardcoded in Git; hidden on the public Dashboard when `PUBLIC_HIDE_DEMO_CREDENTIALS=true`), or the last 4 digits of the caller's phone number.
 3. **Cold-Call Judge Auto-Provisioning (`FR-05`):**
    - Immediately upon passing verification for a `caller_phone` not yet in `policies`:
      - Ask/capture caller's first name if not yet stated (or default gracefully to *"Valued Policyholder"* until given).
@@ -205,7 +205,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 ### 4.1 Layout & Real-Time Updates
 - **Top Strip — Judge Quick-Start Banner (`DR-06`):**
   - Hotline number: **`<YOUR_TWILIO_HOTLINE>`**
-  - Fallback Verification PIN: **`2468`** *(if SMS OTP unavailable)*
+  - Fallback Verification PIN: configured via `DEMO_FALLBACK_PIN` *(masked on public Dashboard when `PUBLIC_HIDE_DEMO_CREDENTIALS=true`)*
   - 3-Step Live Test Guide: `1. Call & text a damage photo → 2. Click "Mark In Review" below → 3. Call back to hear live status via memory`
 - **Panel 1 — Active Call Live Monitor (`DR-01`):**
   - Real-time stream (SSE) updating within `≤ 500ms` of backend state transitions.

@@ -89,7 +89,7 @@ A living record of every major product, architecture, and infrastructure decisio
 ---
 
 ### DEC-06: Caller Identity Verification & Cold-Call Judge Experience
-- **Decision:** Implement **Hybrid Verification** (Twilio Verify SMS OTP primary + verbal/DTMF fallback PIN `2468`) paired with **automatic 2-vehicle sandbox policy provisioning** for unrecognized caller phone numbers.
+- **Decision:** Implement **Hybrid Verification** (Twilio Verify SMS OTP primary + env-configured verbal/DTMF fallback PIN via `DEMO_FALLBACK_PIN` or caller phone's last 4 digits) paired with **automatic 2-vehicle sandbox policy provisioning** for unrecognized caller phone numbers and a pre-answer `CALLER_ACCESS_CODE` keypad gate for judge-only hotline protection.
 - **Owner:** Rohit Kumar Saini
 - **Alternatives Considered:**
   1. *Twilio Verify SMS OTP only* — Fails for landlines, VoIP judges, or Trial accounts calling unverified numbers.

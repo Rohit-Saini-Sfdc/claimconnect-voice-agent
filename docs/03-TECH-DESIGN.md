@@ -101,7 +101,7 @@ claimconnect-voice-agent/
 │   │   ├── prompts.py              # Warm, single-field isolated Sarah prompt + GR-03 vision prompt
 │   │   └── vision_service.py       # Observable-only Vision (gemini-4-hydrogen + 12s fallback to 3.1-flash-lite)
 │   ├── services/
-│   │   ├── verification_service.py # Hybrid Twilio Verify v2 SMS OTP + PIN fallback (2468)
+│   │   ├── verification_service.py # Hybrid Twilio Verify v2 SMS OTP + env-configured PIN fallback
 │   │   ├── policy_service.py       # SQL policy, coverages, limits, date checks, roles & demo auto-provision
 │   │   ├── claim_service.py        # Natural date parsing, drafts, duplicates, SHA-256 digests, CLM-XXXX
 │   │   ├── rag_service.py          # Batch gemini-embedding-001 policy wording search (cosine >= 0.72)
@@ -482,7 +482,7 @@ Served directly from FastAPI at `GET /` (zero separate frontend deploy required)
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
 | `/` | `GET` | Serves `app/static/dashboard.html` (Judge Quick-Start Strip + Live Call Monitor with Intake Sub-Stages & auto-pinned transcript + Claims/Drafts Queue + Evidence & Guardrail Inspector + Collapsible Call Telemetry with `Selected Call \| All Calls` toggle) |
-| `/api/config` | `GET` | Public hotline number, fallback demo PIN (`2468`), active provider/models, and live active calls snapshot |
+| `/api/config` | `GET` | Public hotline number & fallback PIN (masked when `PUBLIC_HIDE_DEMO_CREDENTIALS=true`), access-gate status, active provider/models, and live active calls snapshot |
 | `/api/events/stream` | `GET` (SSE) | Pushes real-time JSON events (`call_started`, `stage_changed`, `transcript`, `photo_attached`, `claim_created`, `claim_updated`, `telemetry_updated`, `call_ended`) in `< 500ms` |
 | `/api/claims` | `GET` | Returns submitted claims, dropped drafts, escalations/callbacks, and live active calls (including 6-step `intake_substeps`) |
 | `/api/claims/{claim_id}` | `GET` | Returns full claim details, policy coverages/limits, attached `PhotoEvidence` items, and `GuardrailAuditEvent` timeline |

@@ -94,7 +94,11 @@ def build_dashboard_router(
                 if hidden
                 else (settings.twilio_phone_number or "Set TWILIO_PHONE_NUMBER in .env")
             ),
-            "fallback_pin": "Provided in Judge Notes" if hidden else settings.demo_fallback_pin,
+            "fallback_pin": (
+                "Provided in Judge Notes"
+                if hidden
+                else (settings.demo_fallback_pin or "Last 4 digits of your phone")
+            ),
             "credentials_hidden": hidden,
             "access_gate_enabled": bool(settings.caller_access_code),
             "calls_enabled": settings.calls_enabled,

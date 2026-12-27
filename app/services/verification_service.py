@@ -3,8 +3,9 @@
 Purpose:
     Verifies caller identity before unlocking any policy or claim data. Uses Twilio
     Verify v2 SMS OTP when configured (`TWILIO_VERIFY_SERVICE_SID`) and gracefully
-    supports deterministic fallback demo PIN verification (`2468` or caller phone's
-    last 4 digits) when Verify is not configured or SMS cannot be delivered.
+    supports deterministic fallback PIN verification (configured via
+    `DEMO_FALLBACK_PIN` in env/Railway or caller phone's last 4 digits) when Verify
+    is not configured or SMS cannot be delivered.
 
 Entry Point(s):
     - `VerificationService(settings).send_otp(caller_phone) -> SendOtpResult`
@@ -120,7 +121,10 @@ class VerificationService:
         )
 
     def _valid_fallback_pins(self, caller_phone: str) -> set[str]:
-        pins = {extract_digits(self._settings.demo_fallback_pin) or "2468"}
+        pins: set[str] = set()
+        configured = extract_digits(self._settings.demo_fallback_pin)
+        if configured:
+            pins.add(configured)
         phone_digits = re.sub(r"\D", "", caller_phone or "")
         if len(phone_digits) >= 4:
             pins.add(phone_digits[-4:])

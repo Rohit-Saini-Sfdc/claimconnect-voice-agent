@@ -1062,3 +1062,15 @@ def test_public_hide_demo_credentials_masks_dashboard_config(tmp_path: Path):
         assert "9182" not in html
 
 
+def test_blank_demo_fallback_pin_has_no_hardcoded_backdoor(tmp_path: Path):
+    """When DEMO_FALLBACK_PIN is unset/blank, '2468' is NOT silently accepted as a backdoor."""
+    from app.services.verification_service import VerificationService
+
+    svc = VerificationService(_settings(tmp_path, demo_fallback_pin=""))
+    res_bad = asyncio.run(svc.check_code("+15551110000", "2468", otp_was_sent=False))
+    assert res_bad.verified is False
+    # Caller's own phone last 4 digits still work cleanly as backup
+    res_last4 = asyncio.run(svc.check_code("+15551110000", "0000", otp_was_sent=False))
+    assert res_last4.verified is True
+
+

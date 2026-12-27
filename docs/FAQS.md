@@ -71,7 +71,7 @@ We use the **Twilio Verify v2 API** (via the official `twilio` Python SDK — **
 **End-to-End Hybrid Verification Logic (`FR-04`, `GR-02`):**
 1. **Digit cleanup (`extract_digits`):** Converts spoken words (*"two four six eight"*, *"oh"*) and DTMF keypad digits (buffered in `app/main.py` until 4 digits in PIN mode, 6 digits in OTP mode, `#`, or 1.8s pause) into pure digits.
 2. **Sending (`send_otp`):** Runs Twilio Verify inside `asyncio.to_thread()` so live voice never blocks. **Twilio itself** generates, texts, and expires the 6-digit OTP (our backend never generates or stores raw OTP codes). If Twilio Verify env vars (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID`) are blank or SMS delivery fails (e.g., Trial restriction / landline), it automatically falls back to `pin_fallback`.
-3. **Validating (`check_code`):** First checks whether the digits match a valid fallback PIN (`DEMO_FALLBACK_PIN`, default `2468`, or the last 4 digits of the caller's phone). Otherwise, if an OTP was sent, it calls Twilio Verify's `verification_checks.create(...)` — **only `status == "approved"` passes**.
+3. **Validating (`check_code`):** First checks whether the digits match a valid fallback PIN (configured via `DEMO_FALLBACK_PIN` in Railway Variables, or the last 4 digits of the caller's phone). Otherwise, if an OTP was sent, it calls Twilio Verify's `verification_checks.create(...)` — **only `status == "approved"` passes**.
 4. **3-Attempt Lockout (`tool_registry.py`):** Counts failed attempts per call; after 3 consecutive failures, transitions to `AUTH_FAILED_CALLBACK`, blocks all policy/claim tools (`GR-02`), and logs a `CallbackRequest` (`reason="auth_failed"`).
 
 ---
@@ -226,7 +226,7 @@ Once `Dockerfile` and `railway.toml` are added to the repo (Milestone 4b), deplo
    | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` | From Twilio Console (needed for MMS download & signature validation) | Yes |
    | `TWILIO_PHONE_NUMBER` | `<YOUR_TWILIO_HOTLINE>` | Yes |
    | `TWILIO_VALIDATE_SIGNATURE` | `true` (enforces `X-Twilio-Signature` security in production) | Recommended |
-   | `DEMO_FALLBACK_PIN` | `2468` (shown on Dashboard Judge Quick-Start Strip) | Yes |
+   | `DEMO_FALLBACK_PIN` | `<4-digit judge backup PIN>` *(set only in Railway Variables; never committed to Git)* | Optional |
    | `TWILIO_VERIFY_SERVICE_SID` | From Twilio Verify Console (for live SMS OTP) | Optional |
    | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` | `true` + key from `smith.langchain.com` (live call traces in Dashboard) | Optional |
    | `MEM0_API_KEY` | Free-tier key from `app.mem0.ai` (falls back to `/app/data` JSON when omitted) | Optional |
@@ -302,7 +302,7 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 ### 4. Hackathon & Judge Testing
 
 #### Q26: How can a Devpost judge call the hotline cold without pre-registering?
-When an unrecognized phone number calls `<YOUR_TWILIO_HOTLINE>` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
+When an unrecognized phone number calls `<YOUR_TWILIO_HOTLINE>` and passes Hybrid Verification (Twilio Verify SMS OTP or the Railway-configured `DEMO_FALLBACK_PIN` / caller's last 4 digits), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
 #### Q27: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
@@ -362,7 +362,7 @@ sequenceDiagram
 | **0. Handshake & Setup** (`11:45:37`) | Caller dials `<YOUR_TWILIO_HOTLINE>` | 1. Twilio `POST /twiml` → `app/main.py :: twiml()` returns `<ConversationRelay url="wss://.../ws" ttsProvider="google" voice="en-US-Journey-O" dtmfDetection="true"/>`.<br>2. Twilio opens `WSS /ws` → `app/main.py :: conversation_relay_ws()` receives `setup`.<br>3. `state.py :: initial_call_state()` + `memory_service.py :: search_caller_memory()` (`memories=0`, first call) + `call_registry.py :: ActiveCallRegistry.register()` + `telemetry_service.py :: CallMetricsTracker()`. | None (Twilio plays `WELCOME_GREETING` from `app/agent/prompts.py` immediately). | `DashboardEventBus.publish("call_started")` → Browser `EventSource('/api/events/stream')` fires `scheduleRefresh()` → `GET /api/claims` → `renderActiveCalls()` displays active call card. `SilenceGuard.arm()` starts playback-aware timer. |
 | **1. Intent** (`11:45:49`) | *"A new accident?"* (`TTFT 1,361ms`) | `app/main.py :: flush_pending_prompts()` (`0.6s` debounce) → `graph.py :: run_turn()` → `_guardrail_router()` calls `classify_initial_intent()` → transitions `GREETING_AND_INTENT → SAFETY_TRIAGE`. | **1 Gemini pass** (`gemini-3.1-flash-lite`, `thinking_level="minimal"`): speaks *"First, is anyone hurt or in immediate danger?"* | `CallMetricsTracker.persist()` upserts `call_telemetry`; SSE `stage_changed` moves UI stepper to **Safety**. |
 | **2. `GR-01` Safety** (`11:46:02`) | *"No. Every... Everyone is fine."* (`TTFT 1,321ms`) | `_guardrail_router()` runs `detect_emergency_signal()` → `"safe"` → logs `GR-01 passed` → transitions `SAFETY_TRIAGE → IDENTITY_VERIFICATION`. | **1 Gemini pass:** asks caller to say or punch in their 4-digit PIN. | `audit_service.py :: log_guardrail_event()` writes `GR-01 passed` row to `guardrail_audit_events`; UI stepper advances to **Verify**. |
-| **3. `GR-02` Verify + Auto-Provision** (`11:46:21`) | *"Yeah. My PIN is 2 4 6 8."* (`TTFT 1,809ms`) | `_agent_node()` binds ONLY `[trigger_safety_escalation, send_verification_otp, verify_caller_code]` (`tool_registry.py :: allowed_tools_for_state()`). | **Pass 1:** Gemini calls `verify_caller_code(code="2468")`.<br>**Tool Gate:** `tool_registry.py :: _tool_verify_caller_code()` → `verification_service.py :: check_code()` (`pin_fallback`).<br>**Router loop (`POLICY_LOAD`):** `policy_service.py :: load_or_provision_caller_policy()` → `seed.py :: provision_demo_policy_for_caller()` auto-creates 2-vehicle policy (`2023 Honda Accord`, `2021 Subaru Outback`, 7 coverages) → transitions to `VEHICLE_SELECTION`.<br>**Pass 2 (`tools=[]`):** asks which vehicle was involved. | Writes `policies`, `policy_coverages` (7 rows), `policy_participants`, `vehicles` (2 rows), and `GR-02 passed` audit event. Dashboard badge flips **Unverified → Verified (pin_fallback)** and displays policy number! |
+| **3. `GR-02` Verify + Auto-Provision** (`11:46:21`) | *"Yeah. My PIN is `<PIN>`."* (`TTFT 1,809ms`) | `_agent_node()` binds ONLY `[trigger_safety_escalation, send_verification_otp, verify_caller_code]` (`tool_registry.py :: allowed_tools_for_state()`). | **Pass 1:** Gemini calls `verify_caller_code(code="<PIN>")`.<br>**Tool Gate:** `tool_registry.py :: _tool_verify_caller_code()` → `verification_service.py :: check_code()` (`pin_fallback`).<br>**Router loop (`POLICY_LOAD`):** `policy_service.py :: load_or_provision_caller_policy()` → `seed.py :: provision_demo_policy_for_caller()` auto-creates 2-vehicle policy (`2023 Honda Accord`, `2021 Subaru Outback`, 7 coverages) → transitions to `VEHICLE_SELECTION`.<br>**Pass 2 (`tools=[]`):** asks which vehicle was involved. | Writes `policies`, `policy_coverages` (7 rows), `policy_participants`, `vehicles` (2 rows), and `GR-02 passed` audit event. Dashboard badge flips **Unverified → Verified (pin_fallback)** and displays policy number! |
 | **4. `FR-15` Vehicle** (`11:46:37`) | *"Honda."* (`TTFT 1,815ms`) | `VEHICLE_SELECTION` binds `select_vehicle`. | **Pass 1:** Gemini calls `select_vehicle(vehicle_query="Honda")`.<br>**Tool Gate:** `policy_service.py :: match_active_vehicle()` matches `2023 Honda Accord` → `claim_service.py :: upsert_draft_claim()` creates draft row → transitions to `INCIDENT_INTAKE`.<br>**Pass 2:** asks for accident date. | Inserts initial `claims` row (`status="draft"`) so even a dropped call preserves progress (`J6`); UI card updates with `2023 Honda Accord`. |
 | **5–10. `INCIDENT_INTAKE` + Live Barge-In** (`11:46:50`–`11:48:28`) | Date (*"today"*), time (*"Around 11"*), location (*"Leander in front of Costco"*), type (*"hit me from the back"*), other driver, drivable (`TTFT 659–2,774ms`) | 6 incremental turns through `_agent_node()` → `_tool_gate()` → `_tool_record_incident_details()` → `claim_service.py :: parse_natural_date()` (`2026-12-26`) + `policy_service.py :: evaluate_policy_in_force()` (`policy_in_force=True`).<br>**Live Barge-In (`11:48:11`):** Caller added *"Hit me from the back."* mid-generation → `app/main.py :: cancel_active_turn()` cancelled the stale task (`Streaming turn cancelled (barge-in)`), merged user turns, and cleanly asked if the Honda was drivable. | Each turn: **Pass 1** calls `record_incident_details(...)` → updates draft row in SQL → checks `state.py :: missing_incident_fields()`. Once all required fields filled, `_guardrail_router()` transitions `INCIDENT_INTAKE → EVIDENCE_COLLECTION`.<br>**Pass 2:** invites caller to text MMS photos or skip. | Continuously updates draft row in `claims` table; SSE `transcript` & `stage_changed` stream bubbles to Dashboard in real time. |
 | **11. Coalescing + `FR-08` Skip + `GR-04` Digest** (`11:48:41`) | Split STT: *"No. I don't want to."* + *"Send any photos."* (`372ms` apart → merged into 1 turn; `TTFT 1,621ms`) | `app/main.py :: prompt_debounce_sec` coalesced both fragments into `"No. I don't want to. Send any photos."` before calling LangGraph. | **Pass 1:** Gemini calls `record_photo_decision(action="skip")`.<br>**Router loop:** `DUPLICATE_CHECK` runs `claim_service.py :: find_potential_duplicates()` (0 matches) → enters `CONFIRMATION_READBACK` → calls `tool_registry.py :: prepare_server_summary_digest()` → `claim_service.py :: create_confirmation_digest()` hashes exact facts into SHA-256.<br>**Pass 2:** reads full verified summary back aloud and asks for explicit confirmation (`summary_read_back=True`). | Inserts 5-min single-use SHA-256 row in `confirmation_digests`; updates `claims.photo_evidence_status = "pending"`; UI stepper hits **Confirm**. |
@@ -474,9 +474,9 @@ sequenceDiagram
     Main->>UI: SSE call_started
     Twilio->>Main: prompt ("I want to check on my existing claim")
     Main->>Graph: _guardrail_router() -> classify_initial_intent()="claim_status" -> IDENTITY_VERIFICATION
-    Note over Twilio,Reg: Caller verifies (SMS OTP or PIN 2468) -> POLICY_LOAD -> CLAIM_STATUS_LOOKUP
-    Twilio->>Main: prompt ("2468")
-    Graph->>Reg: Pass 1: verify_caller_code("2468") -> is_verified=True, stage=POLICY_LOAD
+    Note over Twilio,Reg: Caller verifies (SMS OTP or fallback PIN) -> POLICY_LOAD -> CLAIM_STATUS_LOOKUP
+    Twilio->>Main: prompt ("<OTP or fallback PIN>")
+    Graph->>Reg: Pass 1: verify_caller_code("<code_or_pin>") -> is_verified=True, stage=POLICY_LOAD
     Graph->>DB: _guardrail_router() loads policy -> intent=="claim_status" -> stage=CLAIM_STATUS_LOOKUP
     Graph->>Reg: Pass 2 (tool_round=1): _agent_node() binds get_claim_status -> Gemini invokes it
     Reg->>DB: _tool_get_claim_status() -> claim_service.list_policy_claims(policy_id)
@@ -551,7 +551,7 @@ sequenceDiagram
     Main->>UI: SSE claim_updated (status="draft") + call_ended -> Drafts tab shows unfinished draft!
 
     Note over Twilio,UI: Call #2 — Caller Dials Back & Resumes Without Re-Entering Data
-    Twilio->>Main: New WSS setup + safety + verify (OTP / PIN 2468)
+    Twilio->>Main: New WSS setup + safety + verify (SMS OTP or fallback PIN)
     Main->>Graph: _guardrail_router() runs POLICY_LOAD -> claim_service.find_open_draft(policy_id)
     DB-->>Graph: Returns open draft row (vehicle, date, location, photo_evidence_status="attached")
     Graph-->>Main: Sets has_pending_draft=True, stage=DRAFT_RESUME_PROMPT -> offers Resume vs Start Fresh
@@ -691,5 +691,41 @@ After deploying live to **https://claimconnect-voice-agent-production.up.railway
 | **Upgraded `DR-07` Telemetry & All Calls Rollup (`914c921`)** | KPI cards previously defaulted to the latest call without showing timestamps/outcomes, counted only `completed` responses, and didn't sync when clicking a claim. | `app/services/telemetry_service.py :: list_recent_telemetry()` adds `claim_number`, `call_outcome`, `total_responses` (`completed + interrupted`), `in_progress` (via `ActiveCallRegistry`), and UTC timestamps. `dashboard.html` adds **`Selected Call \| All Calls (N)`** rollup toggle, Started & Outcome columns, and click-to-sync from the Claims queue. |
 | **Python 3.12 Docker Compat Guard (`82b9610`)** | Local Mac Python 3.14 deferred evaluating an unimported `Any` annotation (PEP 649), which raised `NameError` eagerly on Railway's Python 3.12 Docker image. | Added `from typing import Any` in `app/main.py` plus an automated AST test (`test_all_app_annotations_defined_for_python_312_compat`) scanning every `app/**/*.py` file for Python 3.12 compatibility. |
 | **Single-OTP Idempotency Guard (`74a04f6`)** | `_guardrail_router` auto-sent OTP #1 on `"Existing."`, and Gemini still saw `send_verification_otp` in tools and sent OTP #2 in the same turn. | `app/agent/tool_registry.py :: allowed_tools_for_state()` omits `send_verification_otp` once `otp_sent=True`, backed by an idempotency guard inside `_tool_send_verification_otp()` and explicit prompt directive in `graph.py`. |
-| **Judge-Only Hotline Gate & Budget Caps** | Public GitHub + public YouTube demos risk random callers consuming Twilio/Gemini credits. | `app/main.py` (`/twiml`, `/twiml/verify-access`, `/ws`), `mms_routes.py`, `dashboard_routes.py`, and `config.py` support `CALLER_ACCESS_CODE` (pre-answer Twilio `<Gather>` keypad gate before ConversationRelay/Verify/LLM), `BYPASS_ACCESS_CODE_PHONES`, `MAX_DAILY_CALLS`, `MAX_CALL_DURATION_SEC`, `PUBLIC_HIDE_DEMO_CREDENTIALS`, and `CALLS_ENABLED=false` instant kill switch — zero hardcoded hotline numbers in tracked files. |
+| **Judge-Only Hotline Gate & Budget Caps** | Public GitHub + public YouTube demos risk random callers consuming Twilio/Gemini credits. | `app/main.py` (`/twiml`, `/twiml/verify-access`, `/ws`), `mms_routes.py`, `dashboard_routes.py`, and `config.py` support `CALLER_ACCESS_CODE` (pre-answer Twilio `<Gather>` keypad gate before ConversationRelay/Verify/LLM), `BYPASS_ACCESS_CODE_PHONES`, `MAX_DAILY_CALLS`, `MAX_CALL_DURATION_SEC`, `PUBLIC_HIDE_DEMO_CREDENTIALS`, and `CALLS_ENABLED=false` instant kill switch — zero hardcoded hotline numbers or production PINs in tracked files. |
+
+---
+
+#### Q38: Access Codes, PINs & Hotline Protection — How Do All the PINs Work?
+
+Because the GitHub repository and YouTube demo video are public, ClaimConnect separates **hotline access protection** (before Sarah answers) from **in-call policyholder identity verification (`GR-02`)** — and keeps **every real hotline number and PIN strictly in Railway Variables and Devpost private Testing Instructions (never in Git or docs)**.
+
+```mermaid
+flowchart TD
+    Dial["Caller dials Twilio Hotline"] --> Kill{"CALLS_ENABLED == true?"}
+    Kill -->|"false"| HangPause["Play paused notice & Hangup\n(0 LLM / 0 Verify cost)"]
+    Kill -->|"true"| Bypass{"Caller in\nBYPASS_ACCESS_CODE_PHONES?"}
+    Bypass -->|"Yes (Team / Demo Phone)"| Connect["Connect ConversationRelay\nSarah greets caller"]
+    Bypass -->|"No (Judge / Public)"| Cap{"Today's calls < MAX_DAILY_CALLS?"}
+    Cap -->|"Cap reached"| HangCap["Play daily limit notice & Hangup\n(0 LLM / 0 Verify cost)"]
+    Cap -->|"Under cap"| Gate{"CALLER_ACCESS_CODE set?"}
+    Gate -->|"No"| Connect
+    Gate -->|"Yes"| Gather["Pre-answer DTMF Gather\n(/twiml/verify-access, 1 retry)"]
+    Gather -->|"Invalid code"| HangDeny["Play judge-only notice & Hangup\n(0 LLM / 0 Verify cost)"]
+    Gather -->|"Valid code"| Connect
+    Connect --> Safety["GR-01 Safety Check"]
+    Safety --> Verify["GR-02 In-Call Verification (max 3 tries)\nPrimary: Twilio Verify 6-digit SMS OTP\nBackup: DEMO_FALLBACK_PIN or caller phone last 4"]
+    Verify --> Policy["Policy Load / Cold-Call Auto-Provision\n& Claim Intake"]
+```
+
+| Order | Code / Railway Variable | Where It Runs | Purpose & How to Use | Stored Where? |
+| --- | --- | --- | --- | --- |
+| **1. Kill Switch** | `CALLS_ENABLED` | `POST /twiml` & `POST /mms` | Set `false` after judging ends to pause voice & MMS instantly with zero code changes or repo commits. | Railway Variables |
+| **2. Budget Caps** | `MAX_DAILY_CALLS` & `MAX_CALL_DURATION_SEC` | `POST /twiml` & `WSS /ws` | Caps daily non-bypass calls (e.g., `25`) and max single-call length (e.g., `360` sec) to prevent runaway bills. | Railway Variables |
+| **3. Front-Door Gate** | `CALLER_ACCESS_CODE` | `POST /twiml` → `/twiml/verify-access` | **Before Sarah answers**, requires judges to press a secret 4-digit keypad code (`<Gather>`). Wrong codes hang up before ConversationRelay, Gemini, or Twilio Verify run. | Railway Variables + Devpost private *Testing Instructions* |
+| **4. Team Bypass** | `BYPASS_ACCESS_CODE_PHONES` | `POST /twiml` & `WSS /ws` | Comma-separated E.164 numbers (e.g., project owner's phone) that skip `CALLER_ACCESS_CODE` and caps cleanly during live demos and QA. | Railway Variables only |
+| **5. Primary Auth (`GR-02`)** | **Twilio Verify 6-Digit SMS OTP** | Inside call (`IDENTITY_VERIFICATION`) | Auto-texted once per call via Twilio Verify v2 (`otp_sent` idempotency guard). Caller speaks or types the 6 digits (strictly 1 attempt/turn, max 3 tries). | Dynamic (generated by Twilio Verify) |
+| **6. Backup Auth (`GR-02`)** | `DEMO_FALLBACK_PIN` *(or phone's last 4 digits)* | Inside call (`verification_service.py`) | Backup 4-digit PIN **only** if a judge cannot receive SMS (landline, VoIP, or Trial unverified phone). Has **no hardcoded production default** — only accepted when explicitly set in Railway Variables (plus the caller's own phone's last 4 digits). | Railway Variables + Devpost private *Testing Instructions* |
+| **7. Dashboard Masking** | `PUBLIC_HIDE_DEMO_CREDENTIALS` | `GET /api/config` & `dashboard.html` | Set `true` in Railway so the public Dashboard displays *"Provided in Judge Notes"* instead of exposing the hotline number or fallback PIN on screen or in recordings. | Railway Variables |
+
+**Security guarantee:** Zero real phone numbers, API keys, `CALLER_ACCESS_CODE`, or production `DEMO_FALLBACK_PIN` values exist anywhere in GitHub, `docs/`, or `dashboard.html`. *(Offline unit tests and evals pass fictional local fixture values purely in memory.)*
 

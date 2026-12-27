@@ -114,7 +114,7 @@ def load_settings() -> Settings:
         twilio_phone_number=os.getenv("TWILIO_PHONE_NUMBER", "").strip(),
         twilio_validate_signature=os.getenv("TWILIO_VALIDATE_SIGNATURE", "false").strip().lower()
         in {"1", "true", "yes"},
-        demo_fallback_pin=os.getenv("DEMO_FALLBACK_PIN", "2468").strip() or "2468",
+        demo_fallback_pin=os.getenv("DEMO_FALLBACK_PIN", "").strip(),
         mem0_api_key=os.getenv("MEM0_API_KEY", "").strip(),
         public_domain=os.getenv("PUBLIC_DOMAIN", "").strip(),
         tts_provider=os.getenv("TTS_PROVIDER", "google").strip(),
