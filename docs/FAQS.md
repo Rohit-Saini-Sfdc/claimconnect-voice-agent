@@ -13,7 +13,7 @@ A living Q&A reference capturing key technical, architectural, Twilio, and hacka
 #### Q1: How does a real phone call actually run Python code end-to-end via Twilio?
 Here is the exact step-by-step lifecycle we verified live in **Step 4.1**:
 
-1. **You dial `+1 507 690 6958`:** Your phone connects over the cellular network to Twilio. *(On a Trial account, Twilio plays the trial prompt and waits for you to press any key.)*
+1. **You dial `<YOUR_TWILIO_HOTLINE>`:** Your phone connects over the cellular network to Twilio. *(On a Trial account, Twilio plays the trial prompt and waits for you to press any key.)*
 2. **Twilio hits our HTTP webhook (`POST /twiml`):** Twilio sends an HTTP POST to our public endpoint (locally via Cloudflare Tunnel `https://<tunnel>.trycloudflare.com/twiml`; in production via Railway `https://<app>.up.railway.app/twiml`).
 3. **FastAPI returns TwiML XML (`<ConversationRelay ... />`):** Our code in `app/main.py` responds with XML telling Twilio:
    - What greeting to speak immediately (`welcomeGreeting="Hi, this is Sarah with ClaimConnect AI..."`) — **that's why you hear the first greeting right away!**
@@ -27,7 +27,7 @@ Here is the exact step-by-step lifecycle we verified live in **Step 4.1**:
 > **Local Dev vs. Production:** Even though **Railway** hosts production, we permanently keep **Cloudflare Tunnel** (`cloudflared`) documented for zero-signup local dev & phone testing:
 > 1. Terminal 1 — Start FastAPI locally: `.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8765`
 > 2. Terminal 2 — Start tunnel: `.venv/bin/cloudflared tunnel --url http://127.0.0.1:8765` *(prints a temporary `https://<random>.trycloudflare.com` URL)*
-> 3. Twilio Console → `+1 507 690 6958` → **Voice Webhook (HTTP POST)** → paste `https://<random>.trycloudflare.com/twiml` and save. *(In production, replace with the permanent Railway URL.)*
+> 3. Twilio Console → `<YOUR_TWILIO_HOTLINE>` → **Voice Webhook (HTTP POST)** → paste `https://<random>.trycloudflare.com/twiml` and save. *(In production, replace with the permanent Railway URL.)*
 
 #### Q2: What does Twilio handle vs. what lives in our Python code?
 - **Twilio handles:** Phone number/PSTN routing, Speech-to-Text (STT), Text-to-Speech (TTS), turn-taking, barge-in interruption detection, DTMF keypad detection, Verify OTP delivery, and inbound MMS hosting.
@@ -53,7 +53,7 @@ Here is the exact step-by-step lifecycle we verified live in **Step 4.1**:
 - **Mid-sentence interruptions (barge-in):** With `interruptible="true"`, if the caller speaks while Sarah is talking, Twilio **immediately cuts off TTS audio** and sends `{"type": "interrupt", "utteranceUntilInterrupt": "..."}` over the WebSocket. FastAPI immediately cancels the running LLM stream task and truncates assistant history to `utteranceUntilInterrupt` so Sarah knows exactly where she was cut off.
 
 #### Q6: How does texting a photo via MMS mid-call connect to the live voice call?
-Our FastAPI process hosts both `WSS /ws` (voice) and `POST /mms` (Twilio Messaging webhook) and maintains an `ActiveCallRegistry` keyed by normalized caller phone number (`E.164`). When the caller texts a photo to the same hotline number (`+1 507 690 6958`), `/mms` matches `From` to the active call, immediately pushes a spoken filler (*"Got your photo — give me just a second to take a look"*) to prevent dead air, downloads the photo using Twilio credentials, runs observable-only vision analysis (`GR-03`), attaches it to the claim, updates the Live Dashboard, and lets Sarah describe what she sees aloud.
+Our FastAPI process hosts both `WSS /ws` (voice) and `POST /mms` (Twilio Messaging webhook) and maintains an `ActiveCallRegistry` keyed by normalized caller phone number (`E.164`). When the caller texts a photo to the same hotline number (`<YOUR_TWILIO_HOTLINE>`), `/mms` matches `From` to the active call, immediately pushes a spoken filler (*"Got your photo — give me just a second to take a look"*) to prevent dead air, downloads the photo using Twilio credentials, runs observable-only vision analysis (`GR-03`), attaches it to the claim, updates the Live Dashboard, and lets Sarah describe what she sees aloud.
 
 #### Q7: Should we initiate US A2P 10DLC registration for outbound SMS?
 **No — skipped for V1** (see `DEC-07`). Twilio blocks A2P registration on Trial accounts, carrier/vetting fees cost ~$21.50 (almost the entire $25 hackathon credit), and approval takes days. A2P is **not** required for inbound Voice, inbound MMS photos, or Twilio Verify OTPs. Post-call outbound SMS receipts run **best-effort** (working on verified test phones for the demo video) and fall back gracefully to the Live Adjuster Dashboard receipt if blocked by carrier filters (Error `30034`).
@@ -224,7 +224,7 @@ Once `Dockerfile` and `railway.toml` are added to the repo (Milestone 4b), deplo
    | `PHOTO_STORAGE_DIR` | `/app/data/photos` (matches mounted volume) | Yes |
    | `PUBLIC_DOMAIN` | `<your-app>.up.railway.app` (bare hostname, no `https://`) | Yes |
    | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` | From Twilio Console (needed for MMS download & signature validation) | Yes |
-   | `TWILIO_PHONE_NUMBER` | `+15076906958` | Yes |
+   | `TWILIO_PHONE_NUMBER` | `<YOUR_TWILIO_HOTLINE>` | Yes |
    | `TWILIO_VALIDATE_SIGNATURE` | `true` (enforces `X-Twilio-Signature` security in production) | Recommended |
    | `DEMO_FALLBACK_PIN` | `2468` (shown on Dashboard Judge Quick-Start Strip) | Yes |
    | `TWILIO_VERIFY_SERVICE_SID` | From Twilio Verify Console (for live SMS OTP) | Optional |
@@ -235,8 +235,8 @@ Once `Dockerfile` and `railway.toml` are added to the repo (Milestone 4b), deplo
    - Open FastAPI Service → **Settings → Networking → Generate Domain**.
    - Railway issues a permanent HTTPS + WSS URL (e.g., `https://claimconnect-voice-agent-production.up.railway.app`) with auto-renewed TLS. Copy the hostname into `PUBLIC_DOMAIN` (Step 4) so `/twiml` advertises `wss://<PUBLIC_DOMAIN>/ws`.
 
-6. **Point Twilio Webhooks to Railway (`+1 507 690 6958`):**
-   - In Twilio Console → **Phone Numbers → Manage → Active numbers → `+1 507 690 6958`**:
+6. **Point Twilio Webhooks to Railway (`<YOUR_TWILIO_HOTLINE>`):**
+   - In Twilio Console → **Phone Numbers → Manage → Active numbers → `<YOUR_TWILIO_HOTLINE>`**:
      - **Voice → A call comes in:** Webhook `https://<your-app>.up.railway.app/twiml` (`HTTP POST`)
      - **Messaging → A message comes in:** Webhook `https://<your-app>.up.railway.app/mms` (`HTTP POST`)
    - Click **Save configuration**. *(Remember to redeem your $25 hackathon promo code after Jan 5, 2027 to upgrade off Trial so judges can call cold without a trial prompt.)*
@@ -244,7 +244,7 @@ Once `Dockerfile` and `railway.toml` are added to the repo (Milestone 4b), deplo
 7. **Verify Production End-to-End:**
    - Check `https://<your-app>.up.railway.app/health` → confirm `"status": "ok"` and `"database": "postgres"`.
    - Open `https://<your-app>.up.railway.app/` → confirm **Live SSE Connected** and your hotline/PIN strip render cleanly.
-   - Place Call #1 to `+1 507 690 6958`, text a damage photo mid-call, click **In Review** on the Dashboard, and place Call #2 to hear the live updated status!
+   - Place Call #1 to `<YOUR_TWILIO_HOTLINE>`, text a damage photo mid-call, click **In Review** on the Dashboard, and place Call #2 to hear the live updated status!
    - *(Local dev remains unchanged: keep using local SQLite + Cloudflare Quick Tunnel from Q1 whenever testing local edits before pushing to `main`.)*
 
 #### Q23: What is `sqlite+aiosqlite:///./data/claimconnect.db`, and can we name it anything?
@@ -302,7 +302,7 @@ It is a **SQLAlchemy async connection URL** split into three parts:
 ### 4. Hackathon & Judge Testing
 
 #### Q26: How can a Devpost judge call the hotline cold without pre-registering?
-When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
+When an unrecognized phone number calls `<YOUR_TWILIO_HOTLINE>` and passes Hybrid Verification (Twilio Verify SMS OTP or fallback demo PIN `2468` shown on the dashboard's **Judge Quick-Start Strip**), the backend auto-provisions a realistic **2-vehicle sandbox auto policy** (`POL-XXXXX`). The judge can complete Call #1 + MMS photo, click **"In Review"** on the Live Adjuster Dashboard, and call back 15 seconds later for Call #2 to hear returning-caller memory + live updated status!
 
 #### Q27: What Twilio Voice AI Hackathon rules must we remember?
 - **Track:** Track 1 (*The Voice AI Agent*) — deadline **Jan 25, 2027, 5:00 PM PT**.
@@ -316,7 +316,7 @@ When an unrecognized phone number calls `+1 507 690 6958` and passes Hybrid Veri
 
 #### Q28: Technically, what exact files, methods, LangGraph nodes, LLM calls, DB writes, and frontend SSE events executed during the first live call that created `CLM-1001`?
 
-On **Dec 26, 2026**, our first full end-to-end live phone test dialed `+1 507 690 6958` and created **`CLM-1001`** (`251.9s` duration · `15` spoken turns · `10/10` tools succeeded · `0` errors · `avg TTFT 1,609ms` · `4,341` input / `442` output tokens · **~$0.00046** estimated Gemini cost).
+On **Dec 26, 2026**, our first full end-to-end live phone test dialed `<YOUR_TWILIO_HOTLINE>` and created **`CLM-1001`** (`251.9s` duration · `15` spoken turns · `10/10` tools succeeded · `0` errors · `avg TTFT 1,609ms` · `4,341` input / `442` output tokens · **~$0.00046** estimated Gemini cost).
 
 ##### A. Per-Turn Technical Hop Map (Twilio → Backend → LangGraph/LLM → DB → Frontend)
 
@@ -359,7 +359,7 @@ sequenceDiagram
 
 | Phase / Turn | Caller Input & Live Timing | Backend Entry & LangGraph Path (`file :: method`) | LLM & Tool Calls Executed | Database & Frontend Dashboard Effect |
 | --- | --- | --- | --- | --- |
-| **0. Handshake & Setup** (`11:45:37`) | Caller dials `+1 507 690 6958` | 1. Twilio `POST /twiml` → `app/main.py :: twiml()` returns `<ConversationRelay url="wss://.../ws" ttsProvider="google" voice="en-US-Journey-O" dtmfDetection="true"/>`.<br>2. Twilio opens `WSS /ws` → `app/main.py :: conversation_relay_ws()` receives `setup`.<br>3. `state.py :: initial_call_state()` + `memory_service.py :: search_caller_memory()` (`memories=0`, first call) + `call_registry.py :: ActiveCallRegistry.register()` + `telemetry_service.py :: CallMetricsTracker()`. | None (Twilio plays `WELCOME_GREETING` from `app/agent/prompts.py` immediately). | `DashboardEventBus.publish("call_started")` → Browser `EventSource('/api/events/stream')` fires `scheduleRefresh()` → `GET /api/claims` → `renderActiveCalls()` displays active call card. `SilenceGuard.arm()` starts playback-aware timer. |
+| **0. Handshake & Setup** (`11:45:37`) | Caller dials `<YOUR_TWILIO_HOTLINE>` | 1. Twilio `POST /twiml` → `app/main.py :: twiml()` returns `<ConversationRelay url="wss://.../ws" ttsProvider="google" voice="en-US-Journey-O" dtmfDetection="true"/>`.<br>2. Twilio opens `WSS /ws` → `app/main.py :: conversation_relay_ws()` receives `setup`.<br>3. `state.py :: initial_call_state()` + `memory_service.py :: search_caller_memory()` (`memories=0`, first call) + `call_registry.py :: ActiveCallRegistry.register()` + `telemetry_service.py :: CallMetricsTracker()`. | None (Twilio plays `WELCOME_GREETING` from `app/agent/prompts.py` immediately). | `DashboardEventBus.publish("call_started")` → Browser `EventSource('/api/events/stream')` fires `scheduleRefresh()` → `GET /api/claims` → `renderActiveCalls()` displays active call card. `SilenceGuard.arm()` starts playback-aware timer. |
 | **1. Intent** (`11:45:49`) | *"A new accident?"* (`TTFT 1,361ms`) | `app/main.py :: flush_pending_prompts()` (`0.6s` debounce) → `graph.py :: run_turn()` → `_guardrail_router()` calls `classify_initial_intent()` → transitions `GREETING_AND_INTENT → SAFETY_TRIAGE`. | **1 Gemini pass** (`gemini-3.1-flash-lite`, `thinking_level="minimal"`): speaks *"First, is anyone hurt or in immediate danger?"* | `CallMetricsTracker.persist()` upserts `call_telemetry`; SSE `stage_changed` moves UI stepper to **Safety**. |
 | **2. `GR-01` Safety** (`11:46:02`) | *"No. Every... Everyone is fine."* (`TTFT 1,321ms`) | `_guardrail_router()` runs `detect_emergency_signal()` → `"safe"` → logs `GR-01 passed` → transitions `SAFETY_TRIAGE → IDENTITY_VERIFICATION`. | **1 Gemini pass:** asks caller to say or punch in their 4-digit PIN. | `audit_service.py :: log_guardrail_event()` writes `GR-01 passed` row to `guardrail_audit_events`; UI stepper advances to **Verify**. |
 | **3. `GR-02` Verify + Auto-Provision** (`11:46:21`) | *"Yeah. My PIN is 2 4 6 8."* (`TTFT 1,809ms`) | `_agent_node()` binds ONLY `[trigger_safety_escalation, send_verification_otp, verify_caller_code]` (`tool_registry.py :: allowed_tools_for_state()`). | **Pass 1:** Gemini calls `verify_caller_code(code="2468")`.<br>**Tool Gate:** `tool_registry.py :: _tool_verify_caller_code()` → `verification_service.py :: check_code()` (`pin_fallback`).<br>**Router loop (`POLICY_LOAD`):** `policy_service.py :: load_or_provision_caller_policy()` → `seed.py :: provision_demo_policy_for_caller()` auto-creates 2-vehicle policy (`2023 Honda Accord`, `2021 Subaru Outback`, 7 coverages) → transitions to `VEHICLE_SELECTION`.<br>**Pass 2 (`tools=[]`):** asks which vehicle was involved. | Writes `policies`, `policy_coverages` (7 rows), `policy_participants`, `vehicles` (2 rows), and `GR-02 passed` audit event. Dashboard badge flips **Unverified → Verified (pin_fallback)** and displays policy number! |
@@ -691,4 +691,5 @@ After deploying live to **https://claimconnect-voice-agent-production.up.railway
 | **Upgraded `DR-07` Telemetry & All Calls Rollup (`914c921`)** | KPI cards previously defaulted to the latest call without showing timestamps/outcomes, counted only `completed` responses, and didn't sync when clicking a claim. | `app/services/telemetry_service.py :: list_recent_telemetry()` adds `claim_number`, `call_outcome`, `total_responses` (`completed + interrupted`), `in_progress` (via `ActiveCallRegistry`), and UTC timestamps. `dashboard.html` adds **`Selected Call \| All Calls (N)`** rollup toggle, Started & Outcome columns, and click-to-sync from the Claims queue. |
 | **Python 3.12 Docker Compat Guard (`82b9610`)** | Local Mac Python 3.14 deferred evaluating an unimported `Any` annotation (PEP 649), which raised `NameError` eagerly on Railway's Python 3.12 Docker image. | Added `from typing import Any` in `app/main.py` plus an automated AST test (`test_all_app_annotations_defined_for_python_312_compat`) scanning every `app/**/*.py` file for Python 3.12 compatibility. |
 | **Single-OTP Idempotency Guard (`74a04f6`)** | `_guardrail_router` auto-sent OTP #1 on `"Existing."`, and Gemini still saw `send_verification_otp` in tools and sent OTP #2 in the same turn. | `app/agent/tool_registry.py :: allowed_tools_for_state()` omits `send_verification_otp` once `otp_sent=True`, backed by an idempotency guard inside `_tool_send_verification_otp()` and explicit prompt directive in `graph.py`. |
+| **Judge-Only Hotline Gate & Budget Caps** | Public GitHub + public YouTube demos risk random callers consuming Twilio/Gemini credits. | `app/main.py` (`/twiml`, `/twiml/verify-access`, `/ws`), `mms_routes.py`, `dashboard_routes.py`, and `config.py` support `CALLER_ACCESS_CODE` (pre-answer Twilio `<Gather>` keypad gate before ConversationRelay/Verify/LLM), `BYPASS_ACCESS_CODE_PHONES`, `MAX_DAILY_CALLS`, `MAX_CALL_DURATION_SEC`, `PUBLIC_HIDE_DEMO_CREDENTIALS`, and `CALLS_ENABLED=false` instant kill switch — zero hardcoded hotline numbers in tracked files. |
 

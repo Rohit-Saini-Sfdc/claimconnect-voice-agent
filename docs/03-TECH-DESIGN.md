@@ -8,7 +8,7 @@
 | **Date** | `2026-12-26` |
 | **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4) & [02-SPECS.md](./02-SPECS.md) (v1.4) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Live on Railway (https://claimconnect-voice-agent-production.up.railway.app/) · **267/267** pytest tests + **19-case** guardrail evals |
+| **Status** | Live on Railway (https://claimconnect-voice-agent-production.up.railway.app/) · **271/271** pytest tests + **19-case** guardrail evals |
 
 ---
 
@@ -177,7 +177,7 @@ sequenceDiagram
     participant Guard as SilenceGuard
     participant LLM as llm_factory.py (Gemini)
 
-    Caller->>Twilio: 1. Dials +1 507-690-6958
+    Caller->>Twilio: 1. Dials <YOUR_TWILIO_HOTLINE>
     Twilio->>FastAPI: 2. HTTP POST /twiml
     FastAPI-->>Twilio: 3. XML ConversationRelay (wss:///ws, welcomeGreeting, interruptSensitivity="medium")
     Twilio-->>Caller: 4. Speaks welcomeGreeting via TTS
@@ -254,7 +254,7 @@ sequenceDiagram
     participant DB as DB, Disk & SSE EventBus
 
     Note over Phone,WS: 1. Active Voice Call & Shared State Binding
-    Phone->>Twilio: Ongoing voice call (+1 507 690 6958)
+    Phone->>Twilio: Ongoing voice call (<YOUR_TWILIO_HOTLINE>)
     Twilio<<->>WS: Open WebSocket /ws (call_state dict in memory)
     WS->>Reg: register(LiveCallSession with state=call_state & send_text callback)
 
@@ -516,13 +516,13 @@ Served directly from FastAPI at `GET /` (zero separate frontend deploy required)
 - **Live URL:** https://claimconnect-voice-agent-production.up.railway.app/
 - **Service 1 (Web):** Python 3.12 container (`Dockerfile` + `railway.toml`, `numReplicas = 1`, `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080}`), always-on, persistent mounted volume at `/app/data` (`PHOTO_STORAGE_DIR=/app/data/photos`).
 - **Service 2 (Database):** Railway managed **PostgreSQL** (`DATABASE_URL=${{Postgres.DATABASE_URL}}`); startup isolates `CREATE EXTENSION IF NOT EXISTS vector` in its own transaction before `Base.metadata.create_all` so standard Postgres boots cleanly without aborting schema creation.
-- **Twilio Console Wiring (on `+1 507 690 6958`):**
+- **Twilio Console Wiring (on `<YOUR_TWILIO_HOTLINE>`):**
   - Voice Webhook (`A call comes in`): `POST https://claimconnect-voice-agent-production.up.railway.app/twiml`
   - Messaging Webhook (`A message comes in`): `POST https://claimconnect-voice-agent-production.up.railway.app/mms`
 - **Account Upgrade Milestone:** Redeem Jan 5, 2027 `$25` promo credit to remove Twilio Trial prompt well before Jan 25 judge testing.
 
 ### 9.2 Phased Implementation Milestones (Step 4 — After Design Sign-Off)
-1. **Milestone 1 — Walking Skeleton:** FastAPI skeleton, `/health`, `/twiml`, `/ws` Conversation Relay streaming with `llm_factory` (Gemini), barge-in cancellation, anti-loop silence guard, and local ngrok test call to `+1 507 690 6958`.
+1. **Milestone 1 — Walking Skeleton:** FastAPI skeleton, `/health`, `/twiml`, `/ws` Conversation Relay streaming with `llm_factory` (Gemini), barge-in cancellation, anti-loop silence guard, and local ngrok test call to `<YOUR_TWILIO_HOTLINE>`.
 2. **Milestone 2 — Postgres + LangGraph + Guardrails:** DB schema (`policies`, `policy_coverages`, `policy_participants`, `vehicles`, `claims`, `policy_doc_chunks`), auto-provisioned 2-vehicle judge policy, hybrid Twilio Verify + PIN fallback, deterministic `GR-01`–`GR-05` enforcement, duplicate check, draft recovery, and `pgvector` RAG.
 3. **Milestone 3 — Mid-Call MMS Vision + Live Dashboard + Mem0:** `/mms` webhook + `ActiveCallRegistry` bridge + `GR-03` vision JSON + anti-dead-air filler + SSE Adjuster Dashboard (`DR-01`–`DR-07`) with 1-click status toggle + Call #2 Mem0 memory + best-effort SMS receipt.
 4. **Milestone 4 — Evals, Railway Deploy & Live QA:** Run pytest suite + all 19 LangSmith evals (`EVAL-01`–`EVAL-19`), deploy to Railway, upgrade Twilio account after Jan 5, verify end-to-end Call #1 → MMS → 1-click status → Call #2 from a real phone.

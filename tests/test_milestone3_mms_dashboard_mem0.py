@@ -101,7 +101,7 @@ def _settings(tmp_path: Path, **overrides) -> Settings:
         twilio_account_sid="",
         twilio_auth_token="",
         twilio_verify_service_sid="",
-        twilio_phone_number="+15076906958",
+        twilio_phone_number="+15550001234",
         twilio_validate_signature=False,
         demo_fallback_pin="2468",
         mem0_api_key="",
@@ -427,7 +427,7 @@ def test_best_effort_sms_receipt_handles_twilio_30034_without_crashing(tmp_path:
         tmp_path,
         twilio_account_sid="AC_TEST",
         twilio_auth_token="AUTH_TEST",
-        twilio_phone_number="+15076906958",
+        twilio_phone_number="+15550001234",
     )
 
     class _FailMessages:
@@ -923,5 +923,142 @@ def test_all_app_annotations_defined_for_python_312_compat():
         _Visitor().visit(tree)
 
     assert missing == [], f"Undefined annotation symbols (breaks Python 3.12): {missing}"
+
+
+def test_twiml_kill_switch_blocks_voice_and_mms(tmp_path: Path):
+    """CALLS_ENABLED=false pauses /twiml with polite hangup and ignores /mms with zero Vision calls."""
+    app.state.settings_override = _settings(tmp_path, calls_enabled=False)
+    app.state.db = None
+    app.state.db_override = None
+    with TestClient(app) as client:
+        twiml_resp = client.post("/twiml", data={"From": "+15551112222"})
+        assert twiml_resp.status_code == 200
+        assert "<Hangup/>" in twiml_resp.text
+        assert "<ConversationRelay" not in twiml_resp.text
+        assert "paused" in twiml_resp.text.lower()
+
+        mms_resp = client.post(
+            "/mms",
+            data={"From": "+15551112222", "MessageSid": "MM-PAUSED", "NumMedia": "1"},
+        )
+        assert mms_resp.status_code == 200
+        assert "<Response/>" in mms_resp.text
+
+        health = client.get("/health").json()
+        assert health["calls_enabled"] is False
+
+
+def test_twiml_judge_access_code_gate_and_phone_bypass(tmp_path: Path):
+    """CALLER_ACCESS_CODE gates /twiml behind DTMF <Gather>, allows 1 retry, and lets bypass phones skip."""
+    app.state.settings_override = _settings(
+        tmp_path,
+        caller_access_code="7391",
+        bypass_access_code_phones=("+15559990001",),
+    )
+    app.state.db = None
+    app.state.db_override = None
+    with TestClient(app) as client:
+        # 1. Unknown caller gets <Gather> gate before ConversationRelay
+        r1 = client.post("/twiml", data={"From": "+15551112222"})
+        assert r1.status_code == 200
+        assert "<Gather" in r1.text
+        assert 'action="/twiml/verify-access?attempt=1"' in r1.text
+        assert "<ConversationRelay" not in r1.text
+
+        # 2. Wrong code on attempt 1 gets 1 retry
+        r_bad1 = client.post(
+            "/twiml/verify-access?attempt=1",
+            data={"From": "+15551112222", "Digits": "0000"},
+        )
+        assert "<Gather" in r_bad1.text
+        assert 'action="/twiml/verify-access?attempt=2"' in r_bad1.text
+
+        # 3. Wrong code on attempt 2 hangs up cleanly
+        r_bad2 = client.post(
+            "/twiml/verify-access?attempt=2",
+            data={"From": "+15551112222", "Digits": "9999"},
+        )
+        assert "<Hangup/>" in r_bad2.text
+        assert "<ConversationRelay" not in r_bad2.text
+
+        # 4. Correct code connects ConversationRelay immediately
+        r_ok = client.post(
+            "/twiml/verify-access?attempt=1",
+            data={"From": "+15551112222", "Digits": "7391"},
+        )
+        assert "<ConversationRelay" in r_ok.text
+
+        # 5. Bypass phone skips the keypad gate cleanly
+        r_bypass = client.post("/twiml", data={"From": "+15559990001"})
+        assert "<ConversationRelay" in r_bypass.text
+        assert "<Gather" not in r_bypass.text
+
+
+def test_twiml_max_daily_calls_cap_and_bypass(tmp_path: Path):
+    """MAX_DAILY_CALLS rejects excess non-bypass calls once today's telemetry count hits the cap."""
+    from app.services.telemetry_service import CallMetricsTracker
+
+    settings = _settings(
+        tmp_path,
+        max_daily_calls=1,
+        bypass_access_code_phones=("+15559990001",),
+    )
+    app.state.settings_override = settings
+    app.state.db = None
+    app.state.db_override = None
+
+    with TestClient(app) as client:
+        # Before any calls today: allowed
+        r_before = client.post("/twiml", data={"From": "+15551112222"})
+        assert "<ConversationRelay" in r_before.text
+
+        # Record 1 call today in DB
+        async def _seed_one_call():
+            tr = CallMetricsTracker(
+                call_sid="CA-DAILY-1",
+                caller_phone="+15551112222",
+                provider="gemini",
+                model="gemini-3.1-flash-lite",
+            )
+            await tr.persist(app.state.db, ended=True)
+
+        asyncio.run(_seed_one_call())
+
+        # Non-bypass caller is capped
+        r_capped = client.post("/twiml", data={"From": "+15551113333"})
+        assert "<Hangup/>" in r_capped.text
+        assert "limit has been reached" in r_capped.text.lower()
+        assert "<ConversationRelay" not in r_capped.text
+
+        # Bypass phone is still allowed for demo/testing
+        r_bypass = client.post("/twiml", data={"From": "+15559990001"})
+        assert "<ConversationRelay" in r_bypass.text
+
+
+def test_public_hide_demo_credentials_masks_dashboard_config(tmp_path: Path):
+    """PUBLIC_HIDE_DEMO_CREDENTIALS=true masks hotline_number and fallback_pin on /api/config."""
+    app.state.settings_override = _settings(
+        tmp_path,
+        twilio_phone_number="+15550001234",
+        demo_fallback_pin="9182",
+        caller_access_code="7391",
+        public_hide_demo_credentials=True,
+    )
+    app.state.db = None
+    app.state.db_override = None
+
+    with TestClient(app) as client:
+        cfg = client.get("/api/config").json()
+        assert cfg["credentials_hidden"] is True
+        assert cfg["access_gate_enabled"] is True
+        assert "5550001234" not in cfg["hotline_number"]
+        assert "9182" not in cfg["fallback_pin"]
+        assert "Judge" in cfg["hotline_number"]
+        assert "Judge" in cfg["fallback_pin"]
+        # Static HTML never embeds hardcoded credentials either
+        html = client.get("/").text
+        assert "5550001234" not in html
+        assert "2468" not in html
+        assert "9182" not in html
 
 

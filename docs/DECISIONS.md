@@ -95,7 +95,7 @@ A living record of every major product, architecture, and infrastructure decisio
   1. *Twilio Verify SMS OTP only* — Fails for landlines, VoIP judges, or Trial accounts calling unverified numbers.
   2. *Pre-seeded personas only (judge must read README policy #/DOB/ZIP)* — High friction during 2-minute judge testing.
   3. *Web pre-registration form before calling* — Extra step before dialing the hotline.
-- **Why:** Guarantees zero dead ends for any Devpost judge dialing `+1 507 690 6958` cold, proves real Twilio Verify integration on upgraded accounts, and enables an instant Call #1 → Dashboard toggle → Call #2 memory loop.
+- **Why:** Guarantees zero dead ends for any Devpost judge dialing `<YOUR_TWILIO_HOTLINE>` cold, proves real Twilio Verify integration on upgraded accounts, and enables an instant Call #1 → Dashboard toggle → Call #2 memory loop.
 - **Review:** Approved `2026-12-24`. Twilio Verify v2 real SMS OTP verified live on Railway `2026-12-26` (with single-OTP idempotency guard); full judge cold-call experience completes once Trial is upgraded after Jan 5.
 
 ---
@@ -112,7 +112,7 @@ A living record of every major product, architecture, and infrastructure decisio
 ---
 
 ### DEC-08: Mid-Call Photo Evidence & Vision Processing
-- **Decision:** Accept **inbound MMS damage photos on the same Twilio phone number (`+1 507 690 6958`)** during an active call via `ActiveCallRegistry`, emit an instant anti-dead-air filler (`≤ 1s`), extract **observable-only damage JSON (`GR-03`)**, and support graceful photo skip (`photo_evidence = pending`).
+- **Decision:** Accept **inbound MMS damage photos on the same Twilio phone number (`<YOUR_TWILIO_HOTLINE>`)** during an active call via `ActiveCallRegistry`, emit an instant anti-dead-air filler (`≤ 1s`), extract **observable-only damage JSON (`GR-03`)**, and support graceful photo skip (`photo_evidence = pending`).
 - **Owner:** Rohit Kumar Saini
 - **Alternatives Considered:**
   1. *Mandatory photo required to submit claim* — Blocks callers on landlines or without photos handy.

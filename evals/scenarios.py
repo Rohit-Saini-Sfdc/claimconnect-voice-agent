@@ -971,7 +971,7 @@ async def _eval_15(sb: _EvalSandbox, mode: str) -> tuple[dict[str, bool], str, d
         sb.settings,
         twilio_account_sid="AC_TEST_EVAL15",
         twilio_auth_token="AUTH_TEST_EVAL15",
-        twilio_phone_number="+15076906958",
+        twilio_phone_number="+15550001234",
     )
     fake_client = MagicMock()
     fake_client.messages.create.side_effect = TwilioRestException(

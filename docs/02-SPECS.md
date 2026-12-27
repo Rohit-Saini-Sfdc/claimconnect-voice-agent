@@ -39,7 +39,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 | `DRAFT_RESUME_PROMPT` | Verified & authorized caller has an incomplete `draft` claim (`J6`) | Offer to resume previous draft without repeating fields/photos, or start fresh | `VEHICLE_SELECTION`, `INCIDENT_INTAKE`, `EVIDENCE_COLLECTION` |
 | `CLAIM_STATUS_LOOKUP` | Verified & authorized caller wants status (`J3`) | Read live `CLM-XXXX` status (reflecting dashboard updates); allow adding MMS photos or notes | `EVIDENCE_COLLECTION`, `POLICY_QA`, `WRAP_UP` |
 | `INCIDENT_INTAKE` | Verified, authorized, safe, vehicle selected | Collect missing FNOL fields conversationally (natural dates/times; never ask for `YYYY-MM-DD`); evaluate policy-in-force check on `incident_date` (`FR-16`); support mid-call `POLICY_QA` interrupts without losing progress | `EVIDENCE_COLLECTION`, `POLICY_QA`, `SAFETY_ESCALATION` |
-| `EVIDENCE_COLLECTION` | Core incident facts captured (or Call #2 add-photo) | Invite caller to text damage photo(s) via MMS to `+1 507 690 6958`; handle 1+ photos with anti-dead-air filler + `GR-03` vision facts, OR accept skip (`photo_evidence = pending`) | `DUPLICATE_CHECK`, `CONFIRMATION_READBACK` |
+| `EVIDENCE_COLLECTION` | Core incident facts captured (or Call #2 add-photo) | Invite caller to text damage photo(s) via MMS to `<YOUR_TWILIO_HOTLINE>`; handle 1+ photos with anti-dead-air filler + `GR-03` vision facts, OR accept skip (`photo_evidence = pending`) | `DUPLICATE_CHECK`, `CONFIRMATION_READBACK` |
 | `DUPLICATE_CHECK` | All required fields present prior to summary (`FR-14`) | Compare `policy_id` + `incident_date` + normalized location/type against existing claims | `DUPLICATE_CONFIRM` (if match found), `CONFIRMATION_READBACK` (if distinct) |
 | `DUPLICATE_CONFIRM` | Potential duplicate found (`FR-14`) | Share existing `CLM-XXXX` & status; ask if same accident (stop & show status) or separate accident (flag & continue) | `WRAP_UP` (same), `CONFIRMATION_READBACK` (separate) |
 | `CONFIRMATION_READBACK` | Summary digest generated (`GR-04`) | Read concise structured summary aloud; ask *"Do you confirm I should submit this claim for adjuster review?"*; wait for explicit answer | `CLAIM_SUBMIT` (`explicit_yes`), `INCIDENT_INTAKE` (correction invalidates digest), `WRAP_UP` (caller cancels) |
@@ -75,7 +75,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
   - Max **3 verification attempts** per call, strictly **1 attempt per spoken turn** (repeat `verify_caller_code` calls inside one turn are blocked so callers always get all 3 tries). Never reveal which digit was wrong. After 3 failures → transition to `AUTH_FAILED_CALLBACK`, create `CallbackRequest`, log `AUTH_GATE_BLOCKED`.
 
 ### 2.3 Mid-Call MMS Photo Evidence & Vision Contract (`FR-07`, `FR-08`, `GR-03`)
-- **Correlation:** Inbound MMS to `+1 507 690 6958` matches active call via normalized E.164 `From == caller_phone`.
+- **Correlation:** Inbound MMS to `<YOUR_TWILIO_HOTLINE>` matches active call via normalized E.164 `From == caller_phone`.
 - **Anti-Dead-Air Rule (`NFR-01`):** Within `≤ 1.0s` of MMS webhook arrival, push immediate spoken acknowledgment into the active call: *"Got your photo — give me just a second to take a look."*
 - **Vision Output Schema (Strict JSON):**
   ```json
@@ -204,7 +204,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 
 ### 4.1 Layout & Real-Time Updates
 - **Top Strip — Judge Quick-Start Banner (`DR-06`):**
-  - Hotline number: **`+1 507 690 6958`**
+  - Hotline number: **`<YOUR_TWILIO_HOTLINE>`**
   - Fallback Verification PIN: **`2468`** *(if SMS OTP unavailable)*
   - 3-Step Live Test Guide: `1. Call & text a damage photo → 2. Click "Mark In Review" below → 3. Call back to hear live status via memory`
 - **Panel 1 — Active Call Live Monitor (`DR-01`):**
@@ -227,7 +227,7 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
     - `in_review` → **`approved`** (*"Approved for Repair Estimate"*)
     - `in_review` → **`needs_info`** (*"Additional Photos/Info Requested"*)
     - Any → **`closed`** (*"Closed"*)
-  - **Bidirectional Call #2 Guarantee:** Clicking a status button immediately commits to Postgres; a caller dialing `+1 507 690 6958` 5 seconds later hears the updated status spoken verbatim from Postgres!
+  - **Bidirectional Call #2 Guarantee:** Clicking a status button immediately commits to Postgres; a caller dialing `<YOUR_TWILIO_HOTLINE>` 5 seconds later hears the updated status spoken verbatim from Postgres!
 
 ---
 

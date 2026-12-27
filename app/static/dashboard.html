@@ -301,19 +301,19 @@
       <div class="judge-facts">
         <div class="fact-box">
           <span class="fact-label">Live Hotline Number</span>
-          <span class="fact-val" id="hotline-num">+1 507 690 6958</span>
+          <span class="fact-val" id="hotline-num">Loading…</span>
         </div>
         <div class="fact-box">
           <span class="fact-label">Fallback Verification PIN</span>
-          <span class="fact-val" id="fallback-pin">2468</span>
+          <span class="fact-val" id="fallback-pin">Loading…</span>
         </div>
         <div class="fact-box">
           <span class="fact-label">Voice / Vision Stack</span>
           <span class="fact-val" id="model-stack" style="font-size:0.86rem;">gemini-3.1-flash-lite · gemini-4-hydrogen</span>
         </div>
       </div>
-      <div class="judge-steps">
-        <strong>1.</strong> Call &amp; verify (OTP or PIN <strong>2468</strong>) + text a damage photo via MMS &nbsp;→&nbsp;
+      <div class="judge-steps" id="judge-steps">
+        <strong>1.</strong> Call &amp; verify (OTP or fallback PIN) + text a damage photo via MMS &nbsp;→&nbsp;
         <strong>2.</strong> Click <strong>Mark In Review</strong> below &nbsp;→&nbsp;
         <strong>3.</strong> Call back to hear live status via memory
       </div>
@@ -905,6 +905,12 @@
         document.getElementById('hotline-num').textContent = cfg.hotline_number;
         document.getElementById('fallback-pin').textContent = cfg.fallback_pin;
         document.getElementById('model-stack').textContent = cfg.voice_model + ' · ' + cfg.vision_model;
+        const stepsEl = document.getElementById('judge-steps');
+        if (stepsEl) {
+          const gateNote = cfg.access_gate_enabled ? 'Enter judge access code → ' : '';
+          const pinPart = cfg.credentials_hidden ? 'OTP or Judge PIN' : ('OTP or PIN <strong>' + esc(cfg.fallback_pin) + '</strong>');
+          stepsEl.innerHTML = `<strong>1.</strong> ${gateNote}Call &amp; verify (${pinPart}) + text a damage photo via MMS &nbsp;→&nbsp; <strong>2.</strong> Click <strong>Mark In Review</strong> below &nbsp;→&nbsp; <strong>3.</strong> Call back to hear live status via memory`;
+        }
       }
       if (claimsResp.ok) {
         queueData = await claimsResp.json();

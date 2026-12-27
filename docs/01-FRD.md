@@ -30,7 +30,7 @@ During a single live telephone call, a caller can:
 6. Call back later to hear updated claim status (reflecting live adjuster actions) or attach additional photos — with cross-call caller memory.
 
 ### 1.3 Dual Success Objective
-1. **Hackathon Excellence:** Excel across all four equally weighted Devpost criteria — *Technological Implementation*, *Design*, *Potential Impact*, and *Innovation & Presentation* — with zero-friction live testing for any judge calling `+1 507 690 6958`.
+1. **Hackathon Excellence:** Excel across all four equally weighted Devpost criteria — *Technological Implementation*, *Design*, *Potential Impact*, and *Innovation & Presentation* — with zero-friction live testing for any judge calling `<YOUR_TWILIO_HOTLINE>`.
 2. **FDE Portfolio Signal:** Demonstrate production Forward Deployed Engineer (FDE) rigor: deterministic compliance guardrails, real multimodal telephony, stateful persistence, grounded RAG, cross-call memory, and verifiable automated evals.
 
 ---
@@ -49,7 +49,7 @@ During a single live telephone call, a caller can:
 ## 3. Scope Boundaries
 
 ### 3.1 In-Scope (V1)
-- Inbound real-time voice calls to the dedicated US Twilio hotline (`+1 507 690 6958`) with natural turn-taking and mid-sentence interruption (barge-in) handling.
+- Inbound real-time voice calls to the dedicated US Twilio hotline (`<YOUR_TWILIO_HOTLINE>`) with natural turn-taking and mid-sentence interruption (barge-in) handling.
 - Six formal user journeys (`J1`–`J6` in Section 4), including Call #1 FNOL, Injury Escalation, Returning Caller Call #2, Failed Auth, Mid-Call Policy RAG Q&A, and Mid-Call Hang-up Draft Recovery.
 - Five strict, deterministic compliance guardrails (`GR-01`–`GR-05` in Section 6).
 - Hybrid caller verification: live SMS OTP verification with seamless verbal/DTMF PIN fallback.
@@ -73,7 +73,7 @@ During a single live telephone call, a caller can:
 ## 4. End-to-End Functional User Journeys
 
 ### J1 — Call #1: Standard Auto FNOL Happy Path (Primary Journey)
-1. **Greeting & Safety Check:** Caller dials `+1 507 690 6958`. Sarah answers promptly, introduces herself as ClaimConnect AI, listens to the caller's request, and **immediately asks whether anyone is hurt or in immediate danger** before proceeding (`GR-01`).
+1. **Greeting & Safety Check:** Caller dials `<YOUR_TWILIO_HOTLINE>`. Sarah answers promptly, introduces herself as ClaimConnect AI, listens to the caller's request, and **immediately asks whether anyone is hurt or in immediate danger** before proceeding (`GR-01`).
 2. **Caller Lookup & Hybrid Verification:**
    - Caller confirms nobody is hurt.
    - System checks whether the caller's phone number has an existing policy.
@@ -86,7 +86,7 @@ During a single live telephone call, a caller can:
    - Whether another driver/party was involved and whether their contact/insurance details were collected
    - Vehicle drivability / safety status
 4. **Mid-Call MMS Damage Photo Intake (or Graceful Skip):**
-   - Sarah asks the caller to text damage photo(s) to the **same hotline number (`+1 507 690 6958`)** while remaining on the line.
+   - Sarah asks the caller to text damage photo(s) to the **same hotline number (`<YOUR_TWILIO_HOTLINE>`)** while remaining on the line.
    - **Sub-flow 4a (Photo Sent):** When the MMS arrives, Sarah immediately acknowledges receipt (*"Got your photo, taking a quick look..."*) to prevent dead air, inspects the image, attaches it to the active claim, and describes **only observable damage** (e.g., *"I see a dent and paint scuffs on the rear bumper"*) while explicitly stating **she cannot determine repair cost or fault from a photo (`GR-03`)**. Caller may send multiple photos if desired.
    - **Sub-flow 4b (Photo Skipped):** If the caller says they do not have photos right now (or cannot send MMS), Sarah acknowledges smoothly and records `photo_evidence = pending` without blocking claim submission.
 5. **Mandatory Read-Back & Explicit Verbal Confirmation (`GR-04`):**
@@ -107,7 +107,7 @@ During a single live telephone call, a caller can:
 5. Sarah does **not** ask for policy verification, photos, or claim submission unless the caller explicitly clarifies nobody is injured and everyone is safe.
 
 ### J3 — Returning Caller (Call #2): Recognition, Live Status & Adding Evidence
-1. A previously verified caller calls `+1 507 690 6958` again.
+1. A previously verified caller calls `<YOUR_TWILIO_HOTLINE>` again.
 2. System retrieves caller memory (name, recent claim context) and active claims from the database.
 3. Sarah greets the caller warmly by name (e.g., *"Welcome back, Jordan"*) and confirms safety/identity as required before disclosing sensitive policy/claim updates.
 4. Sarah reports the **real-time status** of their existing claim `CLM-XXXX` — directly reflecting any 1-click status change made by an adjuster on the Live Adjuster Review Dashboard (e.g., *"Your claim CLM-1042 is now In Review with an adjuster assigned"*).
@@ -139,13 +139,13 @@ During a single live telephone call, a caller can:
 
 | ID | Priority | Category | Requirement |
 | --- | --- | --- | --- |
-| **FR-01** | `P0` | Telephony | The system must answer inbound PSTN/mobile calls on `+1 507 690 6958` with natural spoken greeting and low-latency streaming voice responses. |
+| **FR-01** | `P0` | Telephony | The system must answer inbound PSTN/mobile calls on `<YOUR_TWILIO_HOTLINE>` with natural spoken greeting and low-latency streaming voice responses. |
 | **FR-02** | `P0` | Telephony UX | The system must handle caller barge-in (interruptions) mid-sentence by immediately stopping speech output, cancelling in-flight generation, and incorporating only the spoken text heard before interruption. |
 | **FR-03** | `P0` | Safety | Every new FNOL call must execute an injury/safety check prior to verification or incident intake; any report of injury or danger at any turn must trigger emergency escalation (`J2`). |
 | **FR-04** | `P0` | Verification | The system must support hybrid identity verification: live SMS OTP verification with seamless verbal or keypad (DTMF) fallback PIN, plus a maximum attempt limit (3 attempts) before routing to failed-auth handling (`J4`). |
 | **FR-05** | `P0` | Judge Cold-Call UX | When an unrecognized phone number calls in and passes verification, the system must automatically provision and link a realistic demo auto policy so any first-time caller/judge can complete Call #1 and Call #2 seamlessly. |
 | **FR-06** | `P0` | FNOL Intake | The system must conversationally collect and structure required FNOL fields: incident type, incident date/time, location, narrative summary, other-driver presence/details, and vehicle drivability. |
-| **FR-07** | `P0` | Multimodal MMS | While a call is active, the system must accept one or more inbound MMS damage photos sent to `+1 507 690 6958`, correlate them to the active call by caller phone number, store the images, and attach them to the active claim/draft. |
+| **FR-07** | `P0` | Multimodal MMS | While a call is active, the system must accept one or more inbound MMS damage photos sent to `<YOUR_TWILIO_HOTLINE>`, correlate them to the active call by caller phone number, store the images, and attach them to the active claim/draft. |
 | **FR-08** | `P0` | Vision & UX | Upon receiving a mid-call MMS photo, the system must speak an immediate acknowledgment to avoid dead air, analyze observable vehicle damage, and report findings verbally while strictly respecting `GR-03`. Callers must also be able to skip photo upload cleanly (`photo_evidence = pending`). |
 | **FR-09** | `P0` | Policy RAG | For verified callers, the system must answer coverage, deductible, and rental/towing questions grounded strictly in retrieved policy documents (`GR-05`), then resume the current conversation step seamlessly. |
 | **FR-10** | `P0` | Claim Submission | Only after explicit verbal confirmation (`GR-04`), the system must create a persisted claim record with a unique sequential reference (`CLM-XXXX`), link attached photos and audit events, and speak the reference aloud clearly. |
@@ -184,7 +184,7 @@ Every guardrail activation or check must record a timestamped **Guardrail Audit 
 | **DR-03** | `P0` | **Claim Evidence Inspector:** Selecting a claim (or viewing an active call) displays structured incident fields, linked policy details, **MMS photo thumbnail(s)**, AI observable-damage summary, and SMS/receipt delivery status. |
 | **DR-04** | `P0` | **Guardrail Audit Trail:** Display an explicit checklist/timeline per call showing which compliance guardrails ran and passed (`Safety Cleared`, `Identity Verified`, `No-Cost/No-Fault Enforced`, `Verbal Confirmation Captured`, `Policy RAG Grounded`). |
 | **DR-05** | `P0` | **1-Click Adjuster Status Update:** Allow an adjuster/judge on the dashboard to transition a claim status (`Submitted` → `In Review — Adjuster Assigned` / `Approved` / `Needs More Info`) with 1 click so that a follow-up Call #2 immediately reflects the new status aloud. |
-| **DR-06** | `P0` | **Judge Quick-Start Strip:** Display a compact test banner at the top of the dashboard showing the live hotline number (`+1 507 690 6958`), fallback demo PIN, and a 3-step walkthrough (Call #1 + MMS photo → 1-Click Status Update → Call #2 status check) so judges can evaluate end-to-end in under 2 minutes. |
+| **DR-06** | `P0` | **Judge Quick-Start Strip:** Display a compact test banner at the top of the dashboard showing the live hotline number (`<YOUR_TWILIO_HOTLINE>`), fallback demo PIN, and a 3-step walkthrough (Call #1 + MMS photo → 1-Click Status Update → Call #2 status check) so judges can evaluate end-to-end in under 2 minutes. |
 | **DR-07** | `P1` | **Live Call Telemetry & Cost Analytics:** Display a collapsible analytics panel showing per-call duration, turn TTFT latency, completed vs. interrupted responses, tool call counts (succeeded/failed), input/cached/output tokens, estimated LLM cost, and a direct link to the LangSmith trace. |
 
 ---

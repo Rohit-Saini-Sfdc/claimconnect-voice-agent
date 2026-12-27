@@ -87,7 +87,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 - [x] **4.1 — Walking Skeleton ("Hello World" Live Call Echo):**
   - Added `.gitignore`, MIT `LICENSE`, minimal `requirements.txt`, `.env.example`, `app/main.py` (`/health`, `/twiml`, `/ws` Conversation Relay echo + DTMF + `"goodbye"` auto-disconnect), and `tests/test_step4_1.py` (3/3 passing).
   - Running locally on port `8765` behind a Cloudflare quick tunnel to verify real PSTN phone call connectivity before adding Gemini, LangGraph, or Postgres.
-- [x] **4.2 — Live Phone Call Test (Verified Dec 24, 2026):** Dialed `+1 507 690 6958`, passed trial prompt, heard Sarah's `welcomeGreeting`, spoke live, verified Conversation Relay WebSocket STT → FastAPI → TTS round-trip echo! Documented exact 8-step live call lifecycle in [docs/FAQS.md](./docs/FAQS.md).
+- [x] **4.2 — Live Phone Call Test (Verified Dec 24, 2026):** Dialed `<YOUR_TWILIO_HOTLINE>`, passed trial prompt, heard Sarah's `welcomeGreeting`, spoke live, verified Conversation Relay WebSocket STT → FastAPI → TTS round-trip echo! Documented exact 8-step live call lifecycle in [docs/FAQS.md](./docs/FAQS.md).
 - [x] **4.3 — Live Streaming Sarah + Barge-In + Anti-Loop Silence Guard:**
   - Benchmarked Gemini streaming TTFT live (`gemini-3.1-flash-lite` `minimal` = **348ms warm TTFT**, `gemini-3.5-flash-lite` = 510ms, `gemini-4-hydrogen` `budget=0` = 1,541ms) — chose `gemini-3.1-flash-lite` default for sub-second voice turns while reserving `gemini-4-hydrogen` for MMS vision.
   - Added `app/config.py`, `app/agent/prompts.py`, `app/agent/llm_factory.py` (Gemini default, OpenAI/Claude swap), `app/telephony/silence_guard.py`, upgraded `app/main.py` for token streaming, `interrupt` cancellation, and `[[END_CALL]]` clean hang-up, plus offline pytest suite (`tests/test_voice_streaming.py`).
@@ -126,7 +126,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
   - Captured exact provider `usage_metadata` token counts & rendered interactive KPI cards (`52dfb90`).
 - [x] **5.2 — Live Railway Production Launch (`028bcf2`):**
   - Isolated `CREATE EXTENSION IF NOT EXISTS vector` in its own transaction (`app/db/database.py`) for clean Railway Managed PostgreSQL startup.
-  - Deployed live at **https://claimconnect-voice-agent-production.up.railway.app/** with Railway Managed PostgreSQL, `/app/data` persistent photo volume, LangSmith project `claimconnect-Twilio-Hackathon`, and permanent Twilio Voice (`/twiml`) & Messaging (`/mms`) webhooks on `+1 507 690 6958`.
+  - Deployed live at **https://claimconnect-voice-agent-production.up.railway.app/** with Railway Managed PostgreSQL, `/app/data` persistent photo volume, LangSmith project `claimconnect-Twilio-Hackathon`, and permanent Twilio Voice (`/twiml`) & Messaging (`/mms`) webhooks on `<YOUR_TWILIO_HOTLINE>`.
 - [x] **5.3 — Post-Launch Production Polish & Live-Call Bug Fixes (`a968dc1` → `74a04f6`):**
   - Added out-of-call `CLM-XXXX` owner-scoped MMS caption routing & mid-call plain-SMS (`NumMedia=0`) spoken nudge (`a968dc1`).
   - Fixed org-scoped **LangSmith** trace peek URLs via non-deprecated `GET /api/v1/sessions` and added live 6-step **Intake Sub-Stages row** (`9800099`).

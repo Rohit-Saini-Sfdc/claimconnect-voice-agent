@@ -61,6 +61,12 @@ class Settings:
     langsmith_api_key: str = ""
     langsmith_project: str = "claimconnect-voice-agent"
     langsmith_endpoint: str = "https://api.smith.langchain.com"
+    calls_enabled: bool = True
+    caller_access_code: str = ""
+    bypass_access_code_phones: tuple[str, ...] = ()
+    max_daily_calls: int = 0
+    max_call_duration_sec: int = 0
+    public_hide_demo_credentials: bool = False
 
 
 def load_settings() -> Settings:
@@ -82,6 +88,13 @@ def load_settings() -> Settings:
         or os.getenv("LANGCHAIN_ENDPOINT")
         or "https://api.smith.langchain.com"
     ).strip()
+    bypass_raw = os.getenv("BYPASS_ACCESS_CODE_PHONES", "")
+    bypass_phones = tuple(
+        p.strip() for p in bypass_raw.split(",") if p.strip()
+    )
+    access_code = "".join(
+        ch for ch in os.getenv("CALLER_ACCESS_CODE", "").strip() if ch.isdigit()
+    )
     return Settings(
         llm_provider=os.getenv("LLM_PROVIDER", "gemini").strip().lower(),
         voice_model=os.getenv("VOICE_MODEL", "gemini-3.1-flash-lite").strip(),
@@ -98,7 +111,7 @@ def load_settings() -> Settings:
         twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", "").strip(),
         twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", "").strip(),
         twilio_verify_service_sid=os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip(),
-        twilio_phone_number=os.getenv("TWILIO_PHONE_NUMBER", "+15076906958").strip(),
+        twilio_phone_number=os.getenv("TWILIO_PHONE_NUMBER", "").strip(),
         twilio_validate_signature=os.getenv("TWILIO_VALIDATE_SIGNATURE", "false").strip().lower()
         in {"1", "true", "yes"},
         demo_fallback_pin=os.getenv("DEMO_FALLBACK_PIN", "2468").strip() or "2468",
@@ -118,4 +131,14 @@ def load_settings() -> Settings:
         langsmith_api_key=ls_api_key,
         langsmith_project=ls_project,
         langsmith_endpoint=ls_endpoint,
+        calls_enabled=os.getenv("CALLS_ENABLED", "true").strip().lower()
+        not in {"0", "false", "no", "off"},
+        caller_access_code=access_code,
+        bypass_access_code_phones=bypass_phones,
+        max_daily_calls=max(0, int(os.getenv("MAX_DAILY_CALLS", "0") or "0")),
+        max_call_duration_sec=max(0, int(os.getenv("MAX_CALL_DURATION_SEC", "0") or "0")),
+        public_hide_demo_credentials=os.getenv(
+            "PUBLIC_HIDE_DEMO_CREDENTIALS", "false"
+        ).strip().lower()
+        in {"1", "true", "yes"},
     )

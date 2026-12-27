@@ -2,7 +2,7 @@
 
 > **Real-time Auto Insurance FNOL Voice AI Agent with Mid-Call MMS Damage Vision, Deterministic Guardrails (`GR-01`–`GR-05`), Live Adjuster Dashboard & Bidirectional Multi-Call Memory**
 >
-> Built for the **Twilio Voice AI Hackathon (Track 1: The Voice AI Agent)** · Open-Source **MIT License** · **Live Dashboard:** https://claimconnect-voice-agent-production.up.railway.app/ · **Live Hotline:** `+1 507 690 6958`
+> Built for the **Twilio Voice AI Hackathon (Track 1: The Voice AI Agent)** · Open-Source **MIT License** · **Live Dashboard:** https://claimconnect-voice-agent-production.up.railway.app/ · **Live Hotline:** Provided in Devpost Judge Testing Notes
 
 ---
 
@@ -16,7 +16,7 @@ Filing an auto insurance First Notice of Loss (FNOL) after an accident is stress
 2. **Mid-Call & Out-of-Call MMS Damage Photo Vision (`POST /mms`):** Callers text accident photos *while staying on the phone* (or anytime afterward with optional `CLM-XXXX` caption routing). Sarah acknowledges photos in `< 1s`, analyzes strictly observable damage via structured Pydantic Vision (`gemini-4-hydrogen` with automatic 12s fallback to `gemini-3.1-flash-lite`), gently nudges mid-call plain-SMS senders who forgot to attach a photo, injects findings into live conversation without resetting context, and streams thumbnails to the Adjuster Dashboard.
 3. **5 Code-Enforced Compliance Guardrails (`GR-01`–`GR-05`):** Two-layer safety triage (deterministic regex + semantic `confirm_caller_safe` / `trigger_safety_escalation`), hard Twilio Verify v2 SMS OTP / PIN auth gate (single-OTP idempotency + strict 1 attempt/turn, max 3), no cost/fault speculation, single-use SHA-256 confirmation digests, and SQL + tenant-isolated RAG grounding — **enforced in Python & LangGraph, never by prompt alone**.
 4. **Live Adjuster Review Dashboard + Bidirectional Call #2 Loop (`GET /`):** Real-time Server-Sent Events (SSE) call monitor with auto-pinned live transcripts and a 6-step **Intake Sub-Stages row** (`When · Time · Where · What Happened · Other Driver · Drivable?`), photo delete & guardrail audit inspector, exact provider `usage_metadata` KPI telemetry with **`Selected Call | All Calls`** rollup & org-scoped **LangSmith** trace links, and **1-Click Adjuster Status Toggles** (`In Review`, `Approved`, `Needs Info`, `Closed`) reflected immediately on Call #2 alongside async **Mem0** memory.
-5. **Model-Agnostic & Eval-Verified:** Swap between **Gemini**, **OpenAI**, and **Anthropic** via `.env`, backed by **267 automated pytest tests** (including 223 regex permutation tests & Python 3.12 AST compatibility guard) and a **19-scenario guardrail evaluation suite (`EVAL-01`–`EVAL-19`)** with live **LangSmith** tracing.
+5. **Model-Agnostic & Eval-Verified:** Swap between **Gemini**, **OpenAI**, and **Anthropic** via `.env`, backed by **271 automated pytest tests** (including 223 regex permutation tests, judge-gate security tests & Python 3.12 AST compatibility guard) and a **19-scenario guardrail evaluation suite (`EVAL-01`–`EVAL-19`)** with live **LangSmith** tracing.
 
 ---
 
@@ -75,18 +75,19 @@ flowchart LR
 
 ## Judge Quick-Start (Try the Full 2-Call Flow)
 
-Any unrecognized phone number works cold — zero pre-registration needed!
+Any unrecognized phone number works cold — zero pre-registration needed! *(To protect the live Twilio hotline from automated scrapers on GitHub/YouTube, the live phone number, pre-answer keypad access code, and fallback PIN are provided privately in Devpost **Testing Instructions** and configured via Railway env vars.)*
 
 1. **Open the Live Adjuster Dashboard** at https://claimconnect-voice-agent-production.up.railway.app/ (or `http://127.0.0.1:8765/` locally).
-2. **Call #1 — Dial `+1 507 690 6958`:**
+2. **Call #1 — Dial the Judge Hotline (from Devpost Testing Instructions):**
+   - If prompted, enter the 4-digit **Judge Access Code** on your keypad.
    - Tell Sarah you had a minor accident and everyone is safe.
-   - Verify with the SMS OTP or demo fallback PIN **`2468`** (spoken or keypad DTMF) — this auto-provisions a realistic **2-vehicle policy** (`2023 Honda Accord` & `2021 Subaru Outback`).
+   - Verify with the real SMS OTP or the configured fallback PIN (spoken or keypad DTMF) — this auto-provisions a realistic **2-vehicle policy** (`2023 Honda Accord` & `2021 Subaru Outback`).
    - Select a vehicle, share natural incident details (e.g. *"Yesterday at 3 PM at Main St and 5th Ave, rear-ended, drivable"*).
-   - **Mid-Call MMS:** Text a vehicle photo to **`+1 507 690 6958`** while on the call — watch Sarah acknowledge it live (`< 1s`), describe observable damage (`GR-03`), and stream the thumbnail to the Dashboard.
+   - **Mid-Call MMS:** Text a vehicle photo to the **same hotline number** while on the call — watch Sarah acknowledge it live (`< 1s`), describe observable damage (`GR-03`), and stream the thumbnail to the Dashboard.
    - Confirm Sarah's read-back summary (*"Yes, submit my claim"*) to receive your official **`CLM-XXXX`** claim number.
 3. **Adjuster Action (1-Click):** Click **`In Review`** on the new claim in the Live Adjuster Dashboard.
-4. **Call #2 — Dial `+1 507 690 6958` again:**
-   - Verify (`2468`) and ask for your claim status — Sarah greets you with returning-caller context (Mem0) and reads the live **`In Review`** status straight from the database!
+4. **Call #2 — Dial the Hotline again:**
+   - Verify and ask for your claim status — Sarah greets you with returning-caller context (Mem0) and reads the live **`In Review`** status straight from the database!
 
 ---
 
@@ -122,7 +123,7 @@ Set your Twilio phone number webhooks to the printed `https://<random>.trycloudf
 ## Automated Tests & 19-Case Guardrail Evals (`EVAL-01`–`EVAL-19`)
 
 ```bash
-# Run all unit & integration tests (267 tests, ~3.5s, $0 offline)
+# Run all unit & integration tests (271 tests, ~3.8s, $0 offline)
 LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false .venv/bin/python -m pytest -p no:langsmith -q
 
 # Run all 19 canonical guardrail evals offline ($0 deterministic CI)
@@ -146,7 +147,7 @@ The repository is packaged for 1-click deployment via [`Dockerfile`](./Dockerfil
 
 1. On [railway.com](https://railway.com), create a **New Project → Deploy from GitHub repo** (`claimconnect-voice-agent`).
 2. Add **PostgreSQL** (`DATABASE_URL=${{Postgres.DATABASE_URL}}`) and mount a **Volume** at `/app/data` (`PHOTO_STORAGE_DIR=/app/data/photos`). *(Database startup isolates `CREATE EXTENSION IF NOT EXISTS vector` in its own transaction so standard Postgres boots cleanly with automatic JSON cosine-embedding fallback.)*
-3. Set `GEMINI_API_KEY`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `TWILIO_VALIDATE_SIGNATURE=true`, and `PUBLIC_DOMAIN=<your-app>.up.railway.app` (plus optional `TWILIO_VERIFY_SERVICE_SID`, `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `MEM0_API_KEY`).
+3. Set `GEMINI_API_KEY`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `TWILIO_VALIDATE_SIGNATURE=true`, `PUBLIC_DOMAIN=<your-app>.up.railway.app`, and optional hotline protection (`CALLER_ACCESS_CODE`, `BYPASS_ACCESS_CODE_PHONES`, `MAX_DAILY_CALLS`, `MAX_CALL_DURATION_SEC`, `PUBLIC_HIDE_DEMO_CREDENTIALS=true`, `CALLS_ENABLED=true`), plus optional `TWILIO_VERIFY_SERVICE_SID`, `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `MEM0_API_KEY`.
 4. Point Twilio Voice (`/twiml`) and Messaging (`/mms`) webhooks to your permanent Railway HTTPS domain.
 
 See **Q22** in [docs/FAQS.md](./docs/FAQS.md) for the complete step-by-step Railway deployment checklist and full environment variable reference.

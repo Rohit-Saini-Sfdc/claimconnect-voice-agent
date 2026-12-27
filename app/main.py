@@ -30,6 +30,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import hmac
 from html import escape
 import json
 import logging
@@ -51,7 +52,7 @@ from app.agent.vision_service import VisionAnalyzer, build_vision_service
 from app.api.dashboard_routes import build_dashboard_router
 from app.config import Settings, load_settings
 from app.db.database import Database
-from app.db.models import Claim, PhotoEvidence
+from app.db.models import CallTelemetry, Claim, PhotoEvidence
 from app.db.seed import mask_phone, normalize_phone, seed_baseline_data
 from app.services.langsmith_service import (
     build_langsmith_trace_url,
@@ -234,6 +235,106 @@ def _public_ws_url(request: Request, settings: Settings) -> str:
     return f"wss://{domain}/ws"
 
 
+def _public_http_url(request: Request, settings: Settings) -> str:
+    """Reconstruct exact public HTTPS URL behind reverse proxies for Twilio signature checks."""
+    domain = settings.public_domain.replace("https://", "").replace("http://", "").rstrip("/")
+    if domain:
+        qs = f"?{request.url.query}" if request.url.query else ""
+        return f"https://{domain}{request.url.path}{qs}"
+    proto = request.headers.get("x-forwarded-proto")
+    host = request.headers.get("x-forwarded-host")
+    if proto and host:
+        qs = f"?{request.url.query}" if request.url.query else ""
+        return f"{proto}://{host}{request.url.path}{qs}"
+    return str(request.url)
+
+
+def _is_bypass_phone(caller_phone: str, settings: Settings) -> bool:
+    if not caller_phone or not settings.bypass_access_code_phones:
+        return False
+    norm = normalize_phone(caller_phone)
+    allowed = {normalize_phone(p) for p in settings.bypass_access_code_phones if p.strip()}
+    return norm in allowed
+
+
+def _say_voice_attr(settings: Settings) -> str:
+    if settings.tts_provider.lower() == "google" and settings.tts_voice:
+        return f' voice="Google.{escape(settings.tts_voice)}"'
+    return ""
+
+
+def _say_and_hangup_twiml(message: str, settings: Settings) -> Response:
+    voice_attr = _say_voice_attr(settings)
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<Response>\n"
+        f"  <Say{voice_attr}>{escape(message)}</Say>\n"
+        "  <Hangup/>\n"
+        "</Response>"
+    )
+    return Response(content=xml, media_type="application/xml")
+
+
+def _access_gate_twiml(
+    settings: Settings, *, attempt: int, prompt: str
+) -> Response:
+    voice_attr = _say_voice_attr(settings)
+    num_digits = max(1, len(settings.caller_access_code))
+    action = f"/twiml/verify-access?attempt={attempt}"
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<Response>\n"
+        f'  <Gather input="dtmf" numDigits="{num_digits}" timeout="8" action="{escape(action)}" method="POST">\n'
+        f"    <Say{voice_attr}>{escape(prompt)}</Say>\n"
+        "  </Gather>\n"
+        f"  <Say{voice_attr}>No access code was received. Goodbye.</Say>\n"
+        "  <Hangup/>\n"
+        "</Response>"
+    )
+    return Response(content=xml, media_type="application/xml")
+
+
+def _build_conversation_relay_twiml(request: Request, settings: Settings) -> Response:
+    ws_url = _public_ws_url(request, settings)
+    attrs = [
+        f'url="{escape(ws_url)}"',
+        f'welcomeGreeting="{escape(WELCOME_GREETING)}"',
+        'dtmfDetection="true"',
+        'interruptible="true"',
+        'interruptSensitivity="medium"',
+    ]
+    if settings.tts_provider:
+        attrs.append(f'ttsProvider="{escape(settings.tts_provider)}"')
+    if settings.tts_voice:
+        attrs.append(f'voice="{escape(settings.tts_voice)}"')
+
+    logger.info("Serving TwiML -> %s", ws_url)
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<Response>\n"
+        "  <Connect>\n"
+        f'    <ConversationRelay {" ".join(attrs)} />\n'
+        "  </Connect>\n"
+        "</Response>"
+    )
+    return Response(content=xml, media_type="application/xml")
+
+
+async def _count_today_calls(db: Database) -> int:
+    start_of_day = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    async with db.session() as sess:
+        count = (
+            await sess.execute(
+                select(func.count(CallTelemetry.call_sid)).where(
+                    CallTelemetry.started_at >= start_of_day
+                )
+            )
+        ).scalar_one()
+    return int(count or 0)
+
+
 CHECKIN_PHRASES = frozenset(
     {
         "hello",
@@ -382,6 +483,9 @@ async def health():
         "vision_model": settings.vision_model,
         "database": "postgres" if db.is_postgres else "sqlite",
         "langsmith_enabled": is_langsmith_enabled(settings),
+        "calls_enabled": settings.calls_enabled,
+        "access_gate_enabled": bool(settings.caller_access_code),
+        "max_daily_calls": settings.max_daily_calls,
     }
 
 
@@ -389,41 +493,115 @@ async def health():
 @app.get("/twiml")
 async def twiml(request: Request):
     settings = _get_settings()
-    if settings.twilio_validate_signature and request.method == "POST":
+    params: dict[str, str] = {}
+    if request.method == "POST":
         form = await request.form()
         params = {k: str(v) for k, v in form.items()}
+        if settings.twilio_validate_signature:
+            sig = request.headers.get("X-Twilio-Signature", "")
+            if not validate_twilio_request(
+                auth_token=settings.twilio_auth_token,
+                url=_public_http_url(request, settings),
+                params=params,
+                signature=sig,
+            ):
+                raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+
+    if not settings.calls_enabled:
+        logger.info("Rejected inbound call (CALLS_ENABLED=false)")
+        return _say_and_hangup_twiml(
+            "Thank you for calling ClaimConnect A I. The live demo hotline is currently paused. "
+            "Please check the project dashboard or contact the team for access. Goodbye.",
+            settings,
+        )
+
+    caller_phone = params.get("From", "")
+    is_bypass = _is_bypass_phone(caller_phone, settings)
+
+    if settings.max_daily_calls > 0 and not is_bypass:
+        db = await _ensure_db(settings)
+        today_calls = await _count_today_calls(db)
+        if today_calls >= settings.max_daily_calls:
+            logger.warning(
+                "Rejected inbound call: daily cap reached (%d/%d)",
+                today_calls,
+                settings.max_daily_calls,
+            )
+            return _say_and_hangup_twiml(
+                "Thank you for calling ClaimConnect A I. Today's demo call limit has been reached. "
+                "Please try again tomorrow or review the live adjuster dashboard. Goodbye.",
+                settings,
+            )
+
+    if settings.caller_access_code and not is_bypass:
+        code_len = len(settings.caller_access_code)
+        logger.info(
+            "Serving pre-answer judge access gate | from=%s | digits=%d",
+            mask_phone(caller_phone),
+            code_len,
+        )
+        return _access_gate_twiml(
+            settings,
+            attempt=1,
+            prompt=(
+                f"Welcome to ClaimConnect A I. Please enter your {code_len}-digit "
+                "judge access code on your keypad."
+            ),
+        )
+
+    return _build_conversation_relay_twiml(request, settings)
+
+
+@app.post("/twiml/verify-access")
+async def twiml_verify_access(request: Request, attempt: int = 1):
+    settings = _get_settings()
+    form = await request.form()
+    params = {k: str(v) for k, v in form.items()}
+    if settings.twilio_validate_signature:
         sig = request.headers.get("X-Twilio-Signature", "")
         if not validate_twilio_request(
             auth_token=settings.twilio_auth_token,
-            url=str(request.url),
+            url=_public_http_url(request, settings),
             params=params,
             signature=sig,
         ):
             raise HTTPException(status_code=403, detail="Invalid Twilio signature")
 
-    ws_url = _public_ws_url(request, settings)
-    attrs = [
-        f'url="{escape(ws_url)}"',
-        f'welcomeGreeting="{escape(WELCOME_GREETING)}"',
-        'dtmfDetection="true"',
-        'interruptible="true"',
-        'interruptSensitivity="medium"',
-    ]
-    if settings.tts_provider:
-        attrs.append(f'ttsProvider="{escape(settings.tts_provider)}"')
-    if settings.tts_voice:
-        attrs.append(f'voice="{escape(settings.tts_voice)}"')
+    if not settings.calls_enabled:
+        return _say_and_hangup_twiml(
+            "Thank you for calling ClaimConnect A I. The live demo hotline is currently paused. Goodbye.",
+            settings,
+        )
 
-    logger.info("Serving TwiML -> %s", ws_url)
-    xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        "<Response>\n"
-        "  <Connect>\n"
-        f'    <ConversationRelay {" ".join(attrs)} />\n'
-        "  </Connect>\n"
-        "</Response>"
+    expected = settings.caller_access_code
+    if not expected:
+        return _build_conversation_relay_twiml(request, settings)
+
+    entered = "".join(ch for ch in params.get("Digits", "") if ch.isdigit())
+    if entered and hmac.compare_digest(entered, expected):
+        logger.info("Judge access code verified | from=%s", mask_phone(params.get("From", "")))
+        return _build_conversation_relay_twiml(request, settings)
+
+    logger.warning(
+        "Judge access code failed | attempt=%d | from=%s",
+        attempt,
+        mask_phone(params.get("From", "")),
     )
-    return Response(content=xml, media_type="application/xml")
+    if attempt < 2:
+        code_len = len(expected)
+        return _access_gate_twiml(
+            settings,
+            attempt=attempt + 1,
+            prompt=(
+                f"That access code did not match. Please enter your {code_len}-digit "
+                "judge access code one more time."
+            ),
+        )
+
+    return _say_and_hangup_twiml(
+        "Sorry, that access code is not valid. This demo line is reserved for hackathon judges. Goodbye.",
+        settings,
+    )
 
 
 @app.websocket("/ws")
@@ -449,6 +627,7 @@ async def conversation_relay_ws(ws: WebSocket):
     active_task: asyncio.Task | None = None
     debounce_task: asyncio.Task | None = None
     dtmf_task: asyncio.Task | None = None
+    max_duration_task: asyncio.Task | None = None
     pending_prompts: list[str] = []
     dtmf_buffer: list[str] = []
     send_lock = asyncio.Lock()
@@ -764,6 +943,32 @@ async def conversation_relay_ws(ws: WebSocket):
                     llm.model,
                 )
                 silence_guard.arm(wrapup=False, spoken_text=WELCOME_GREETING)
+                if settings.max_call_duration_sec > 0 and not _is_bypass_phone(
+                    caller_phone, settings
+                ):
+                    async def _enforce_max_duration(limit_sec: int) -> None:
+                        try:
+                            await asyncio.sleep(limit_sec)
+                            logger.warning(
+                                "Max demo call duration reached (%ds) | callSid=%s",
+                                limit_sec,
+                                call_sid,
+                            )
+                            silence_guard.cancel()
+                            cancel_debounce()
+                            cancel_dtmf_timer()
+                            cancel_active_turn()
+                            await send_whole_text(
+                                "We've reached the maximum demo call duration for this session. "
+                                "I've saved your progress — thank you for testing ClaimConnect A I. Goodbye!"
+                            )
+                            await send_end()
+                        except asyncio.CancelledError:
+                            return
+
+                    max_duration_task = asyncio.create_task(
+                        _enforce_max_duration(settings.max_call_duration_sec)
+                    )
 
             elif event_type == "prompt":
                 voice_prompt = (event.get("voicePrompt") or "").strip()
@@ -837,6 +1042,8 @@ async def conversation_relay_ws(ws: WebSocket):
         cancel_debounce()
         cancel_dtmf_timer()
         cancel_active_turn()
+        if max_duration_task and not max_duration_task.done():
+            max_duration_task.cancel()
         if call_sid != "unknown":
             call_registry.unregister(call_sid)
         try:

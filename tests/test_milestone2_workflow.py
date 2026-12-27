@@ -86,7 +86,7 @@ def _make_settings(db_path: Path, **overrides) -> Settings:
         twilio_account_sid="",
         twilio_auth_token="",
         twilio_verify_service_sid="",
-        twilio_phone_number="+15076906958",
+        twilio_phone_number="+15550001234",
         twilio_validate_signature=False,
         demo_fallback_pin="2468",
         mem0_api_key="",

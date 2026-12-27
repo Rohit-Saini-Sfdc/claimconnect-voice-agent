@@ -87,9 +87,17 @@ def build_dashboard_router(
     async def public_config():
         settings: Settings = get_settings()
         registry = get_call_registry()
+        hidden = settings.public_hide_demo_credentials
         return {
-            "hotline_number": settings.twilio_phone_number or "+1 507 690 6958",
-            "fallback_pin": settings.demo_fallback_pin,
+            "hotline_number": (
+                "Provided in Judge Notes"
+                if hidden
+                else (settings.twilio_phone_number or "Set TWILIO_PHONE_NUMBER in .env")
+            ),
+            "fallback_pin": "Provided in Judge Notes" if hidden else settings.demo_fallback_pin,
+            "credentials_hidden": hidden,
+            "access_gate_enabled": bool(settings.caller_access_code),
+            "calls_enabled": settings.calls_enabled,
             "provider": settings.llm_provider,
             "voice_model": settings.voice_model,
             "vision_model": settings.vision_model,

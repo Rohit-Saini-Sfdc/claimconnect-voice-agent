@@ -365,6 +365,10 @@ def build_mms_router(
             ):
                 raise HTTPException(status_code=403, detail="Invalid Twilio signature")
 
+        if not settings.calls_enabled:
+            logger.info("Ignored inbound /mms while CALLS_ENABLED=false")
+            return Response(content=EMPTY_TWIML, media_type="application/xml")
+
         from_phone = params.get("From", "")
         message_sid = params.get("MessageSid", "")
         body_text = params.get("Body", "").strip()
