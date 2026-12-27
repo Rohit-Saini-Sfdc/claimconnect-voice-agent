@@ -383,6 +383,71 @@ def build_dashboard_router(
             raise HTTPException(status_code=404, detail="Photo file missing on disk")
         return FileResponse(path, media_type=photo.media_content_type or "image/jpeg")
 
+    @router.delete("/api/photos/{photo_id}")
+    async def delete_photo(photo_id: str):
+        """Remove a photo from DB, active call memory, and disk/volume storage."""
+        settings = get_settings()
+        db = await ensure_db(settings)
+        bus = get_event_bus()
+        registry = get_call_registry()
+
+        async with db.session() as sess:
+            photo = (
+                await sess.execute(
+                    select(PhotoEvidence).where(PhotoEvidence.photo_id == photo_id)
+                )
+            ).scalar_one_or_none()
+            if photo is None:
+                raise HTTPException(status_code=404, detail="Photo not found")
+
+            claim_id = photo.claim_id
+            storage_path = photo.storage_path
+            await sess.delete(photo)
+            await sess.flush()
+
+            remaining = (
+                await sess.execute(
+                    select(PhotoEvidence).where(PhotoEvidence.claim_id == claim_id)
+                )
+            ).scalars().all()
+            remaining_count = len(remaining)
+
+            claim = (
+                await sess.execute(select(Claim).where(Claim.claim_id == claim_id))
+            ).scalar_one_or_none()
+            if claim is not None:
+                if remaining_count == 0:
+                    claim.photo_evidence_status = "pending"
+                claim.updated_at = datetime.now(timezone.utc)
+                await sess.flush()
+
+        # Safely unlink the file only if it lives inside configured photo_storage_dir
+        if storage_path:
+            try:
+                storage_root = Path(settings.photo_storage_dir).resolve()
+                target_file = Path(storage_path).resolve()
+                if storage_root in target_file.parents or target_file == storage_root:
+                    target_file.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        # Prune from any active in-memory voice call session too
+        for active_sess in registry.list_active():
+            active_sess.photos = [
+                p for p in active_sess.photos if p.get("photo_id") != photo_id
+            ]
+
+        bus.publish(
+            "claim_updated",
+            {"claim_id": claim_id, "deleted_photo_id": photo_id, "remaining_photos": remaining_count},
+        )
+        return {
+            "ok": True,
+            "photo_id": photo_id,
+            "claim_id": claim_id,
+            "remaining_photos": remaining_count,
+        }
+
     @router.post("/api/photos/upload")
     async def upload_photo_direct(
         caller_phone: str = Form(...),

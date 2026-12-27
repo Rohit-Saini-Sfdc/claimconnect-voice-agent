@@ -555,7 +555,10 @@
               <div class="photo-card">
                 <img src="${esc(p.photo_url)}" alt="Uploaded vehicle photo" />
                 <div class="photo-body">
-                  <div style="margin-bottom:6px;"><span class="badge b-gr-ok">GR-03 No-Fault / No-Cost Enforced</span></div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+                    <span class="badge b-gr-ok">GR-03 No-Fault / No-Cost</span>
+                    <button class="btn" style="padding:3px 8px;font-size:0.7rem;background:rgba(239,68,68,0.16);color:#fca5a5;border:1px solid rgba(239,68,68,0.45);" onclick="deletePhoto('${esc(p.photo_id)}', '${esc(c.claim_id)}')">Delete</button>
+                  </div>
                   <div style="margin-bottom:5px;">${areas || '<span class="tag">vehicle photo</span>'} <span class="badge b-draft">${esc(vs.severity_band || 'unclear')}</span></div>
                   <ul style="padding-left:16px;color:#cbd5e1;">${obs || '<li>Observable photo attached</li>'}</ul>
                 </div>
@@ -612,6 +615,18 @@
         await refreshAll();
         await inspectClaim(claimId);
       }
+    }
+
+    async function deletePhoto(photoId, claimId) {
+      if (!confirm('Delete this photo permanently?')) return;
+      const resp = await fetch('/api/photos/' + encodeURIComponent(photoId), { method: 'DELETE' });
+      if (!resp.ok) {
+        showToast('Could not delete photo.');
+        return;
+      }
+      showToast('Photo deleted.');
+      await refreshAll();
+      if (claimId) await inspectClaim(claimId);
     }
 
     let selectedTelemetrySid = null;

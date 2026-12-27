@@ -686,3 +686,85 @@ def test_live_call_dashboard_dict_tracks_intake_substages():
     }
 
 
+def test_dashboard_delete_photo_removes_db_row_and_disk_file(tmp_path: Path):
+    """Verify DELETE /api/photos/{photo_id} deletes DB record, unlinks file, and resets photo_evidence_status."""
+    from fastapi import FastAPI
+    from app.api.dashboard_routes import build_dashboard_router
+    from app.services.policy_service import load_or_provision_caller_policy
+
+    settings = _settings(tmp_path)
+    db = Database(settings.database_url)
+    reg = ActiveCallRegistry()
+    bus = DashboardEventBus()
+    phone = "+15556667777"
+
+    async def _seed_and_upload():
+        await db.init_db()
+        async with db.session() as sess:
+            await seed_baseline_data(sess)
+            ctx = await load_or_provision_caller_policy(sess, phone)
+            sess.add(
+                Claim(
+                    claim_id="claim-del-1",
+                    claim_number="CLM-1099",
+                    policy_id=ctx["policy_id"],
+                    caller_phone=phone,
+                    call_sid="CA-DEL-1",
+                    status="submitted",
+                    photo_evidence_status="pending",
+                )
+            )
+        return await process_inbound_photo(
+            from_phone=phone,
+            image_bytes=TINY_PNG,
+            mime_type="image/png",
+            message_sid="MM-DEL-1",
+            db=db,
+            settings=settings,
+            call_registry=reg,
+            event_bus=bus,
+            vision=FakeVisionAnalyzer(),
+        )
+
+    uploaded = asyncio.run(_seed_and_upload())
+    photo_id = uploaded["photo"]["photo_id"]
+
+    async def _get_path():
+        async with db.session() as sess:
+            row = (
+                await sess.execute(select(PhotoEvidence).where(PhotoEvidence.photo_id == photo_id))
+            ).scalar_one()
+            return Path(row.storage_path)
+
+    disk_path = asyncio.run(_get_path())
+    assert disk_path.exists()
+
+    mini_app = FastAPI()
+    mini_app.include_router(
+        build_dashboard_router(
+            get_settings=lambda: settings,
+            ensure_db=AsyncMock(return_value=db),
+            get_call_registry=lambda: reg,
+            get_event_bus=lambda: bus,
+            get_vision=lambda _s: FakeVisionAnalyzer(),
+            static_dir=Path(__file__).resolve().parents[1] / "app" / "static",
+        )
+    )
+    try:
+        with TestClient(mini_app) as client:
+            del_resp = client.delete(f"/api/photos/{photo_id}")
+            assert del_resp.status_code == 200
+            body = del_resp.json()
+            assert body["ok"] is True
+            assert body["remaining_photos"] == 0
+            assert not disk_path.exists()
+
+            # Photo is gone (404) and claim status reset to pending
+            assert client.delete(f"/api/photos/{photo_id}").status_code == 404
+            detail = client.get("/api/claims/claim-del-1").json()
+            assert detail["photos"] == []
+            assert detail["claim"]["photo_evidence_status"] == "pending"
+    finally:
+        asyncio.run(db.dispose())
+
+
