@@ -864,3 +864,64 @@ def test_list_recent_telemetry_enriches_outcomes_and_total_responses(tmp_path: P
     asyncio.run(_run())
 
 
+def test_all_app_annotations_defined_for_python_312_compat():
+    """Guard against Python 3.14 PEP 649 hiding missing annotation imports on Python 3.12 Docker."""
+    import ast
+    import builtins
+
+    app_dir = Path(__file__).resolve().parents[1] / "app"
+    builtin_names = set(dir(builtins))
+    missing: list[str] = []
+
+    for path in sorted(app_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        if any(
+            isinstance(n, ast.ImportFrom)
+            and n.module == "__future__"
+            and any(a.name == "annotations" for a in n.names)
+            for n in tree.body
+        ):
+            continue
+        defined = set(builtin_names)
+        for n in tree.body:
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    defined.add(a.asname or a.name.split(".")[0])
+            elif isinstance(n, ast.ImportFrom):
+                for a in n.names:
+                    defined.add(a.asname or a.name)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                defined.add(n.name)
+            elif isinstance(n, ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, ast.Name):
+                        defined.add(t.id)
+            elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+                defined.add(n.target.id)
+
+        class _Visitor(ast.NodeVisitor):
+            def _check(self, node, ctx):
+                if node is None:
+                    return
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+                        if sub.id not in defined:
+                            missing.append(f"{path.name}:{sub.lineno} ({ctx}): {sub.id}")
+
+            def visit_FunctionDef(self, node):
+                for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+                    self._check(a.annotation, f"def {node.name}({a.arg})")
+                if node.args.vararg:
+                    self._check(node.args.vararg.annotation, f"def {node.name}(*)")
+                if node.args.kwarg:
+                    self._check(node.args.kwarg.annotation, f"def {node.name}(**)")
+                self._check(node.returns, f"def {node.name} ->")
+                self.generic_visit(node)
+
+            visit_AsyncFunctionDef = visit_FunctionDef
+
+        _Visitor().visit(tree)
+
+    assert missing == [], f"Undefined annotation symbols (breaks Python 3.12): {missing}"
+
+
