@@ -484,6 +484,7 @@ async def health():
         "vision_model": settings.vision_model,
         "database": "postgres" if db.is_postgres else "sqlite",
         "langsmith_enabled": is_langsmith_enabled(settings),
+        "mem0_cloud_enabled": bool(settings.mem0_api_key),
         "calls_enabled": settings.calls_enabled,
         "access_gate_enabled": bool(settings.caller_access_code),
         "max_daily_calls": settings.max_daily_calls,

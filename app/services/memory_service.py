@@ -60,7 +60,8 @@ class MemoryService:
         local_store_path: Path | None = None,
     ) -> None:
         self._api_key = settings.mem0_api_key
-        self._local_path = local_store_path or Path("./data/caller_memory.json")
+        default_dir = Path(settings.photo_storage_dir).parent if settings.photo_storage_dir else Path("./data")
+        self._local_path = local_store_path or (default_dir / "caller_memory.json")
 
     def _read_local(self, user_id: str) -> list[str]:
         if not self._local_path.exists():
@@ -134,7 +135,11 @@ class MemoryService:
                 ][:5]
 
         try:
-            return await asyncio.wait_for(_query_mem0(), timeout=timeout_sec)
+            cloud_results = await asyncio.wait_for(_query_mem0(), timeout=timeout_sec)
+            if cloud_results:
+                return cloud_results
+            # Mem0 Cloud indexes new memories asynchronously ("PENDING"); serve instant local volume cache until ready
+            return await asyncio.to_thread(self._read_local, user_id)
         except Exception as exc:
             logger.warning("Mem0 lookup timed out/failed (graceful fallback): %s", exc)
             return await asyncio.to_thread(self._read_local, user_id)

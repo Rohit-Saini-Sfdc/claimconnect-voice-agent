@@ -1151,3 +1151,65 @@ def test_setup_populates_adjuster_cti_screen_pop_while_keeping_gr02_locked(tmp_p
             assert cold["caller_preview"]["matched"] is False
 
 
+def test_mem0_falls_back_to_instant_local_cache_while_cloud_indexing(tmp_path: Path):
+    """If Mem0 Cloud returns [] while async indexing is still PENDING, serve instant local volume cache."""
+    import httpx
+
+    settings = _settings(tmp_path, mem0_api_key="m0-fake-test-key")
+    mem_svc = MemoryService(settings)
+    phone = "+15553339999"
+
+    class _FakeResp:
+        def __init__(self, body):
+            self._body = body
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._body
+
+    cloud_responses = iter(
+        [
+            _FakeResp([{"status": "PENDING"}]),  # save_call_memory POST /memories/
+            _FakeResp([]),  # search #1 while Mem0 Cloud still indexing -> fallback to local cache!
+            _FakeResp([{"memory": "Mem0 Cloud indexed memory for Maya."}]),  # search #2 once indexed
+        ]
+    )
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, **kwargs):
+            return next(cloud_responses)
+
+    async def _run():
+        with patch.object(httpx, "AsyncClient", _FakeAsyncClient):
+            await mem_svc.save_call_memory(
+                caller_phone=phone,
+                holder_name="Maya",
+                claim_number="CLM-1077",
+                vehicle_name="2023 Honda Accord",
+                verification_method="sms_otp",
+            )
+            # Local cache stored alongside photo_storage_dir parent
+            assert (tmp_path / "caller_memory.json").exists()
+
+            # Immediate Call #2 while Mem0 Cloud returns []: served instantly from local volume cache!
+            immediate = await mem_svc.search_caller_memory(phone)
+            assert any("CLM-1077" in m and "Maya" in m for m in immediate)
+
+            # Subsequent Call #3 once Mem0 Cloud finishes indexing: returns Cloud memory!
+            indexed = await mem_svc.search_caller_memory(phone)
+            assert indexed == ["Mem0 Cloud indexed memory for Maya."]
+
+    asyncio.run(_run())
+
+
