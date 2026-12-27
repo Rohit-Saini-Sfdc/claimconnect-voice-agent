@@ -4,11 +4,11 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `02-SPECS` |
-| **Version** | `1.3 (Draft for Review)` |
-| **Date** | `2026-12-24` |
+| **Version** | `1.4 (Approved — Synced with Live Production)` |
+| **Date** | `2026-12-26` |
 | **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4 Approved) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Pending Review *(v1.3 — explicit post-result conclude & auto-disconnect timeout)* |
+| **Status** | Approved *(v1.4 — synced with Railway production: single-OTP idempotency, barge-in commit, CLM-XXXX MMS routing, photo delete, Intake sub-stages & DR-07 rollup)* |
 
 ---
 
@@ -70,8 +70,9 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
      - Auto-create a realistic sandbox auto policy: `POL-<5 digits>`, status `active` (effective 120 days ago, expires in 245 days), role `named_insured` (`can_manage_claims = true`), **2 listed active vehicles** (`2023 Honda Accord` and `2021 Subaru Outback` — enabling `FR-15` vehicle selection), coverages `Comprehensive ($250 deductible)` & `Collision ($500 deductible)`, rental reimbursement `$40/day up to 30 days`, roadside towing up to `$150`.
      - Also seed 2 non-happy-path test personas in Postgres for QA/evals: a **lapsed/expired policy** (tests `FR-16` `coverage_review`) and an **unauthorized `listed_driver`** (`can_manage_claims = false`, tests `FR-17`).
      - Attach standard policy text chunks to `pgvector` so `J5` Policy RAG Q&A works immediately on Call #1!
-4. **Attempt Limit (`GR-02`):**
-   - Max **3 verification attempts** per call. Never reveal which digit was wrong. After 3 failures → transition to `AUTH_FAILED_CALLBACK`, create `CallbackRequest`, log `AUTH_GATE_BLOCKED`.
+- **Attempt Limit & Single-OTP Guarantee (`GR-02`):**
+  - Twilio Verify v2 SMS OTP dispatches **strictly once** per call (`send_verification_otp` is omitted once `otp_sent=True`, backed by an idempotency guard inside `_tool_send_verification_otp`).
+  - Max **3 verification attempts** per call, strictly **1 attempt per spoken turn** (repeat `verify_caller_code` calls inside one turn are blocked so callers always get all 3 tries). Never reveal which digit was wrong. After 3 failures → transition to `AUTH_FAILED_CALLBACK`, create `CallbackRequest`, log `AUTH_GATE_BLOCKED`.
 
 ### 2.3 Mid-Call MMS Photo Evidence & Vision Contract (`FR-07`, `FR-08`, `GR-03`)
 - **Correlation:** Inbound MMS to `+1 507 690 6958` matches active call via normalized E.164 `From == caller_phone`.
@@ -94,7 +95,10 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
 - **Multi-Photo & Skip Support:**
   - Caller may text 1–5 photos during Call #1 or Call #2; each attaches to the active draft/claim and appears immediately on the Live Adjuster Dashboard.
   - Saying *"I don't have photos right now"* sets `photo_evidence_status = "pending"` and moves directly to confirmation without blocking.
-- **Out-of-Call MMS Handling:** If a verified caller texts a photo *after* hanging up while an open claim or draft exists, attach it to their most recent open claim/draft and log it on the dashboard.
+- **Out-of-Call MMS & Mid-Call Plain-SMS Handling:**
+  - If a verified caller texts a photo *after* hanging up while open claims exist, the webhook first parses any explicit `CLM-XXXX` claim number in the SMS body (strictly scoped to claims owned by the sender's normalized phone number), falling back to the caller's most recently updated open claim/draft.
+  - If an active caller texts a plain SMS without media (`NumMedia=0`), Sarah pushes a gentle spoken nudge over `/ws` (*"I received your text, though I didn't see a photo attached — feel free to attach an image whenever you're ready, or we can keep going."*).
+  - Adjusters can permanently delete test/unwanted photos via `DELETE /api/photos/{photo_id}` (removes DB row, unlinks disk/volume file, prunes active call memory, and resets `photo_evidence_status="pending"` when 0 remain).
 
 ### 2.4 Barge-In, Silence, Noisy Audio & Hang-Up Contracts (`FR-02`, `FR-13`, `J6`)
 - **Barge-In (Interruption):** On Twilio `interrupt` event:
@@ -204,18 +208,19 @@ Before routing to any conversational step, the workflow evaluates guardrails in 
   - Fallback Verification PIN: **`2468`** *(if SMS OTP unavailable)*
   - 3-Step Live Test Guide: `1. Call & text a damage photo → 2. Click "Mark In Review" below → 3. Call back to hear live status via memory`
 - **Panel 1 — Active Call Live Monitor (`DR-01`):**
-  - Real-time stream (SSE or WebSocket) updating within `≤ 500ms` of backend state transitions.
-  - Displays: Masked caller number (`***-***-0199`), Current Stage stepper (`Safety → Verified → Intake → Photos → Confirmed → Submitted`), Verification badge (`SMS OTP` / `PIN Fallback` / `Unverified`), Live transcript bubbles, and incoming MMS photo preview.
+  - Real-time stream (SSE) updating within `≤ 500ms` of backend state transitions.
+  - Displays: Masked caller number (`***-***-0199`), Current Stage stepper (`Safety → Verified → Vehicle → Intake → Photos → Confirm → Submitted`), live 6-step **Intake Sub-Stages row** (`When · Time · Where · What Happened · Other Driver · Drivable?`), Verification badge (`SMS OTP` / `PIN Fallback` / `Unverified`), auto-pinned live transcript bubbles (preserving manual scroll-up), and incoming MMS photo preview.
 - **Panel 2 — Claims, Drafts & Escalations Queue (`DR-02`):**
   - Filterable tabs: **Submitted Claims**, **Dropped Drafts**, **Safety Escalations & Callbacks**.
-  - Each row shows: `CLM-XXXX` (or `DRAFT`), Policyholder name, Vehicle, Incident summary, Photo count badge, Status pill, Timestamp.
+  - Each row shows: `CLM-XXXX` (or `DRAFT`), Policyholder name, Vehicle, Incident summary, Photo count badge, Status pill, Timestamp. Clicking a claim also syncs Telemetry to that claim's `call_sid`.
 - **Panel 3 — Claim Evidence & Guardrail Inspector (`DR-03`, `DR-04`):**
   - Structured incident facts + policy summary (`Collision Deductible`, `Comprehensive Deductible`).
-  - **Attached MMS Photos gallery** with side-by-side **AI Observable Damage** tags + explicit `No-Fault / No-Cost Guardrail Enforced` badge.
+  - **Attached MMS Photos gallery** with side-by-side **AI Observable Damage** tags, explicit `No-Fault / No-Cost Guardrail Enforced` badge, and red **Delete** button (`DELETE /api/photos/{photo_id}`).
   - **Guardrail Audit Timeline:** Green/amber/red pills for `GR-01` through `GR-05` with timestamps.
   - **Receipt Status badge:** `SMS Sent` or `Dashboard Receipt (A2P Fallback)`.
 - **Panel 4 — Collapsible Live Call Telemetry & Cost Analytics (`DR-07`):**
-  - Displays per-call live counters: call duration (`mm:ss`), average & last turn **TTFT latency (ms)**, LLM responses (completed vs. interrupted), tool executions (succeeded / failed), input / cached / output tokens, provider-aware estimated LLM cost (`$0.XXXX`, estimate only — not a bill), and a clickable **Open in LangSmith** trace link.
+  - **`Selected Call` | `All Calls (N)`** toggle supporting single-call drill-down or combined multi-call rollups.
+  - Displays: local Started timestamp, color-coded **Call Outcome** (`CLM-XXXX`, `Safety Escalation`, `Auth Callback`, `Not Authorized`, `Draft Saved`, `In Progress`, or `Status / Inquiry`), call duration (`mm:ss`), average/weighted **TTFT latency (ms)**, total LLM responses (`completed + interrupted`), tool executions (`succeeded / failed`), exact provider `usage_metadata` input / cached (%) / output / total tokens, provider-aware estimated LLM cost (`$0.XXXXX`, estimate only), and a clickable org-scoped **LangSmith ↗** trace peek link.
 - **Interactive Control — 1-Click Adjuster Status Update (`DR-05`):**
   - Allowed 1-click transitions on any submitted claim:
     - `submitted` → **`in_review`** (*"In Review — Adjuster Assigned"*)

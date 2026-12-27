@@ -4,11 +4,11 @@
 | Field | Value |
 | --- | --- |
 | **Document ID** | `03-TECH-DESIGN` |
-| **Version** | `1.5 (Sequential 1-Question Intake, Live QA Hardening & Exact Usage Telemetry)` |
+| **Version** | `1.6 (Live Railway Production, Barge-In State Commit, Single-OTP Guard & Upgraded DR-07 Telemetry)` |
 | **Date** | `2026-12-26` |
-| **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4) & [02-SPECS.md](./02-SPECS.md) (v1.3) |
+| **Depends On** | [01-FRD.md](./01-FRD.md) (v1.4) & [02-SPECS.md](./02-SPECS.md) (v1.4) |
 | **Project Repo** | https://github.com/Rohit-Saini-Sfdc/claimconnect-voice-agent |
-| **Status** | Active Reference *(Code, 19-case Evals, LangSmith, Dockerfile & railway.toml complete; live Railway deploy deferred until near submission)* |
+| **Status** | Live on Railway (https://claimconnect-voice-agent-production.up.railway.app/) · **267/267** pytest tests + **19-case** guardrail evals |
 
 ---
 
@@ -74,54 +74,60 @@ flowchart LR
 
 ---
 
-## 2. Target Repository Structure
+## 2. Repository Structure (As Implemented)
 
 ```text
 claimconnect-voice-agent/
 ├── docs/
-│   ├── 01-FRD.md
-│   ├── 02-SPECS.md
-│   └── 03-TECH-DESIGN.md
+│   ├── 01-FRD.md                   # Approved Functional Requirements Document (v1.4)
+│   ├── 02-SPECS.md                 # Product & Behavioral Specifications (v1.4)
+│   ├── 03-TECH-DESIGN.md           # Technical Design Document (v1.6)
+│   ├── DECISIONS.md                # Architecture & Product Decisions Log (DEC-01..DEC-12)
+│   ├── DEMO-SCRIPT.md              # 2:45 Devpost Demo Video Script & Recording Runbook
+│   └── FAQS.md                     # Living Project FAQ & End-to-End Technical Traces (Q1..Q37)
 ├── app/
-│   ├── main.py                     # FastAPI app, lifespan (DB init/seed), routers, static mount
-│   ├── config.py                   # Pydantic Settings (.env / Railway env vars)
+│   ├── main.py                     # FastAPI app, lifespan, /health, /twiml, WSS /ws loop, barge-in & DTMF
+│   ├── config.py                   # Dataclass Settings (.env / Railway env vars)
 │   ├── telephony/
-│   │   ├── twiml_routes.py         # POST /twiml (returns ConversationRelay XML)
-│   │   ├── ws_handler.py           # WSS /ws event loop, barge-in, anti-loop silence timer
-│   │   ├── mms_routes.py           # POST /mms inbound photo download, vision trigger, WS bridge
-│   │   ├── call_registry.py        # ActiveCallRegistry (E.164 phone -> live CallSession)
-│   │   ├── twilio_clients.py       # Twilio Verify OTP, best-effort SMS, signature validator
-│   │   └── silence_guard.py        # Bounded silence check-in & post-wrap-up auto-disconnect
+│   │   ├── mms_routes.py           # POST /mms inbound photo bridge, CLM-XXXX routing & plain-SMS nudge
+│   │   ├── call_registry.py        # ActiveCallRegistry (E.164 phone -> live CallSession + Intake sub-stages)
+│   │   ├── twilio_clients.py       # Best-effort SMS receipt & Twilio signature validator
+│   │   └── silence_guard.py        # Playback-aware anti-loop silence check-ins & wrap-up auto-disconnect
 │   ├── agent/
-│   │   ├── llm_factory.py          # Model-agnostic chat + vision factory (Gemini / OpenAI / Claude)
-│   │   ├── state.py                # ClaimAgentState TypedDict & stage enum (18 stages)
-│   │   ├── graph.py                # LangGraph StateGraph (router, streaming turn, guardrail gates)
-│   │   ├── tool_registry.py        # Stage-gated Python tool execution & audit logging
-│   │   ├── prompts.py              # Warm, non-scripted Sarah prompt + GR-03 vision prompt
-│   │   └── vision_service.py       # Strict JSON observable-damage extractor (no fault/cost)
+│   │   ├── llm_factory.py          # Model-agnostic direct SDK factory (Gemini / OpenAI / Anthropic) + usage_metadata
+│   │   ├── state.py                # ClaimAgentState TypedDict, 18-stage enum & missing_incident_fields()
+│   │   ├── graph.py                # 4-node LangGraph orchestrator, hedged retries & pre-streaming state commits
+│   │   ├── tool_registry.py        # Stage-gated Python tool registry, single-OTP & GR-01..GR-05 enforcement
+│   │   ├── prompts.py              # Warm, single-field isolated Sarah prompt + GR-03 vision prompt
+│   │   └── vision_service.py       # Observable-only Vision (gemini-4-hydrogen + 12s fallback to 3.1-flash-lite)
 │   ├── services/
-│   │   ├── verification_service.py # Hybrid Verify OTP + PIN fallback + 3-attempt lockout
-│   │   ├── policy_service.py       # Policy, coverage limits, active date & vehicle verification + demo auto-provision
-│   │   ├── claim_service.py        # Draft persistence, duplicate check, confirmation digest, CLM-XXXX creation
-│   │   ├── rag_service.py          # pgvector policy document chunking & retrieval
-│   │   ├── memory_service.py       # Mem0 async wrapper with graceful timeout fallback
-│   │   └── telemetry_service.py    # TTFT, tokens, interruptions, tool counts, provider pricing, EventBus
+│   │   ├── verification_service.py # Hybrid Twilio Verify v2 SMS OTP + PIN fallback (2468)
+│   │   ├── policy_service.py       # SQL policy, coverages, limits, date checks, roles & demo auto-provision
+│   │   ├── claim_service.py        # Natural date parsing, drafts, duplicates, SHA-256 digests, CLM-XXXX
+│   │   ├── rag_service.py          # Batch gemini-embedding-001 policy wording search (cosine >= 0.72)
+│   │   ├── memory_service.py       # Async Mem0 Cloud wrapper + local JSON fallback (1.5s read timeout)
+│   │   ├── audit_service.py        # GuardrailAuditEvent & CallbackRequest persistence
+│   │   ├── langsmith_service.py    # Non-blocking LangSmith org-scoped peek URL resolution (GET /api/v1/sessions)
+│   │   └── telemetry_service.py    # SSE DashboardEventBus, CallMetricsTracker, outcomes & MODEL_PRICING_PER_1M
 │   ├── db/
-│   │   ├── database.py             # Async SQLAlchemy / psycopg3 pool + pgvector setup
-│   │   ├── models.py               # Relational tables (Policy, PolicyCoverage, Vehicle, Claim, etc.)
-│   │   └── seed.py                 # Standard policy clauses (RAG) + QA personas (lapsed, listed_driver)
+│   │   ├── database.py             # Async SQLAlchemy engine (SQLite local / Railway Postgres) + isolated pgvector check
+│   │   ├── models.py               # 11 normalized ORM tables
+│   │   └── seed.py                 # Standard RAG policy chunks & QA personas (POL-90001 lapsed, POL-90002 listed_driver)
 │   ├── api/
-│   │   └── dashboard_routes.py     # GET /api/claims, PATCH /api/claims/{id}/status, SSE /api/events/stream, photos
+│   │   └── dashboard_routes.py     # REST & SSE routes (/, /api/config, /api/claims, /api/photos/*, /api/telemetry)
 │   └── static/
 │       └── dashboard.html          # Live Adjuster Review Dashboard (Judge strip, Live monitor, Claims, Telemetry)
 ├── evals/
 │   ├── dataset.py                  # 19 canonical scenarios (EVAL-01 through EVAL-19)
-│   └── run_evals.py                # Automated local + LangSmith guardrail evaluation runner
-├── tests/                          # Pytest unit, API, WebSocket, MMS, and guardrail tests
-├── BUILD_STEPS.md
-├── LICENSE                         # MIT License (required by hackathon rules)
+│   ├── evaluators.py               # Deterministic guardrail evaluators
+│   ├── scenarios.py                # Offline & live multi-turn scenario runners
+│   └── run_evals.py                # CLI runner (--mode offline|live, --upload-langsmith)
+├── tests/                          # 267 automated pytest tests (incl. 223 regex permutations & Py3.12 AST guard)
+├── Dockerfile & railway.toml       # Production Python 3.12 container + Railway single-replica /health config
+├── BUILD_STEPS.md                  # Chronological step-by-step build log
+├── LICENSE                         # MIT License
 ├── README.md
-├── pyproject.toml / requirements.txt
+├── requirements.txt
 └── .env.example
 ```
 
@@ -138,11 +144,11 @@ claimconnect-voice-agent/
      <Connect>
        <ConversationRelay
          url="wss://{PUBLIC_DOMAIN}/ws"
-         transcriptionProvider="Deepgram"
-         speechModel="nova-3-general"
-         ttsProvider="ElevenLabs"
+         ttsProvider="Google"
+         voice="en-US-Journey-O"
          dtmfDetection="true"
          interruptible="true"
+         interruptSensitivity="medium"
          welcomeGreeting="Hi, this is Sarah with ClaimConnect AI. Are you calling to report a new accident or check on an existing claim?"
        />
      </Connect>
@@ -158,7 +164,7 @@ Each active call instantiates a `CallSession` stored in `ActiveCallRegistry` key
 | `setup` | Twilio → FastAPI | Extract `callSid`, `from`, `to`. Register in `ActiveCallRegistry`. Run fast parallel lookup: Postgres (existing policy/draft/claims) + Mem0 (hard 1.5s timeout). Broadcast `call_started` SSE event to Dashboard. |
 | `prompt` | Twilio → FastAPI | Reset silence timer. Ignore empty/whitespace noise. Cancel any stale turn task. Launch `asyncio.Task` running LangGraph + streaming response tokens to Twilio as `{"type": "text", "token": chunk, "last": false}` and final `{"type": "text", "token": "", "last": true}`. Record TTFT & tokens in `TelemetryCollector`. |
 | `dtmf` | Twilio → FastAPI | Buffer keypad digits during `IDENTITY_VERIFICATION` (submit automatically on `#`, 4/6 digits, or 2s inter-digit timeout) and feed into `verify_caller` tool seamlessly. |
-| `interrupt` | Twilio → FastAPI | Immediately `cancel()` active streaming task (`CancelledError` handled cleanly). Truncate last stored assistant message to `utteranceUntilInterrupt`. Increment `interrupted_responses` telemetry counter. |
+| `interrupt` | Twilio → FastAPI | Immediately `cancel()` active streaming task (`CancelledError` handled cleanly). Because `graph.py` commits durable stage/intent/OTP/tool deltas via `_state_commit_var` (`on_state_commit`) **before** streaming TTS tokens, mid-sentence barge-in never rolls back state transitions! Truncates last stored assistant message to `utteranceUntilInterrupt` and increments `responses_interrupted`. |
 | `close` / disconnect | Twilio → FastAPI | Unregister from `ActiveCallRegistry`. Cancel silence timer. If `is_verified == True` and incomplete incident fields/photos exist without submission, persist `status = "draft"` (`J6`). Fire background `asyncio.create_task` to save Mem0 summary and flush LangSmith trace. |
 
 #### Live Call Sequence Diagram (`app/main.py` End-to-End Flow)
@@ -308,8 +314,9 @@ sequenceDiagram
      - Appends two turns to `session.state["history"]`: a synthetic user entry `[Caller texted a damage photo via MMS. Observable facts: <JSON>]` and Sarah's spoken assistant response (`format_spoken_vision_summary` — including the *"I can't determine repair cost or fault from a photo"* disclaimer on the first photo).
    - Calls `await session.send_text(spoken_reply)` to speak the damage observations live on the call and `session.arm_silence(False, spoken_reply)` to restart `SilenceGuard` after estimated TTS playback.
    - Broadcasts `photo_attached` and `stage_changed` events on `DashboardEventBus` so the Live Adjuster Dashboard renders the photo thumbnail, damage tags, and transcript immediately (`< 500ms`).
-6. **Out-of-call MMS & empty TwiML response:**
-   - If no live call matches `From`, attaches the photo to the caller's latest non-closed claim/draft in the DB, runs Vision, and pushes the Dashboard SSE update.
+6. **Out-of-call `CLM-XXXX` routing, mid-call plain-SMS nudge & empty TwiML response:**
+   - **Out-of-call MMS:** First extracts any explicit `CLM-XXXX` reference from the SMS `Body` caption (strictly owner-scoped to claims whose `caller_phone` matches `normalize_phone(From)`), falling back to the caller's most recently updated non-closed claim/draft.
+   - **Mid-call plain SMS (`NumMedia=0`):** When an active caller texts without an image attachment (e.g., *"Hi"*), pushes a polite spoken nudge over `/ws` (*"I received your text, though I didn't see a photo attached — feel free to attach an image whenever you're ready, or we can keep going."*) instead of silently ignoring it.
    - Always returns `200 OK` with empty TwiML `<Response/>` to avoid triggering unsolicited outbound SMS replies on A2P-unregistered Twilio numbers.
 7. **Next caller turn:** When the caller speaks next (e.g., *"Yes, that's all"*), `/ws` runs `orchestrator.run_turn(call_state, user_text)`. Because `call_state` already holds `photo_decision_made = True` and the Vision facts in `history`, LangGraph automatically transitions out of `EVIDENCE_COLLECTION` into `DUPLICATE_CHECK` / `CONFIRMATION_READBACK` with full awareness of the photo.
 
@@ -421,27 +428,27 @@ flowchart TD
 ### How Each Guardrail Is Enforced in Code (Zero Prompt-Only Trust)
 | Guardrail | Deterministic Code Enforcement Boundary |
 | --- | --- |
-| **`GR-01` Safety First** | Router checks `safety_status == "unsafe"` AND runs a lightweight injury/danger classifier/keyword check **before** routing to verification or intake. `safety_status = "unsafe"` is sticky in state; intake tools raise `GuardrailBlockedError` if unsafe. |
-| **`GR-02` Hard Auth Gate** | `tool_registry.py` binds **only** `[send_verification_otp, verify_caller_code]` while `is_verified == False`. All policy, vehicle, RAG, draft, status, and claim tools are literally absent from the bound tool list and also assert `state["is_verified"] is True` inside Python handlers. |
+| **`GR-01` Safety First** | Two-layer defense: router checks `safety_status == "unsafe"` AND runs a hardened injury/danger regex (verified by 223 permutation tests) **before** every turn; ambiguous replies use semantic tools (`confirm_caller_safe` / `trigger_safety_escalation`) without adding extra LLM calls. `safety_status = "unsafe"` is sticky; intake tools raise `GuardrailBlockedError` if unsafe. |
+| **`GR-02` Hard Auth Gate** | `tool_registry.py` binds **only** `[trigger_safety_escalation, send_verification_otp, verify_caller_code]` while `is_verified == False` — and omits `send_verification_otp` once `otp_sent=True` (plus an idempotency guard inside `_tool_send_verification_otp`) so Twilio Verify sends strictly 1 SMS. Blocks repeat `verify_caller_code` calls within one turn so callers always get 3 full attempts. |
 | **`GR-03` No Fault / No Cost** | `vision_service.py` enforces Pydantic structured output with only observable fields (no `cost_estimate` or `fault` fields exist). Output guard checks spoken responses for forbidden payout/fault patterns and logs `GR-03 enforced` audit events. |
 | **`GR-04` Confirmation Gate** | `prepare_claim_summary` hashes exact server-held facts (`policy_id`, `vehicle_id`, `incident_*`, `photo_ids`) into a single-use, 5-min expiring `confirmation_digest` stored in Postgres. Any field/vehicle/photo edit invalidates prior digests. `submit_claim` refuses unless `caller_confirmed == "explicit_yes"` AND digest matches current server state. |
 | **`GR-05` DB + RAG Grounding** | Structured tool `get_policy_summary` queries Postgres SQL directly (`policies`, `policy_coverages`, `vehicles`). Unstructured tool `search_policy_wording` runs `pgvector` cosine similarity filtered by `policy_id` with a similarity threshold (`>= 0.72`); returns `"NO_MATCHING_CLAUSE"` when below threshold so Sarah says *"not on file — your adjuster will confirm."* |
 
 ---
 
-## 5. Model-Agnostic LLM & Vision Factory (`app/agent/llm_factory.py`)
+## 5. Model-Agnostic LLM & Vision Factory (`app/agent/llm_factory.py` & `app/agent/vision_service.py`)
 
 Configured purely through environment variables so models can be swapped or benchmarked in LangSmith with zero business-logic edits:
 
-| Env Var | Default (Gemini 4) | OpenAI Swap | Anthropic Swap |
+| Env Var | Default (Google Gemini) | OpenAI Swap | Anthropic Swap |
 | --- | --- | --- | --- |
 | `LLM_PROVIDER` | `gemini` | `openai` | `anthropic` |
-| `VOICE_MODEL` | `gemini-4-hydrogen` *(or `gemini-4-neon`)* | `gpt-4.1-mini` / `gpt-4.1` | `claude-sonnet-4-20250514` |
-| `VISION_MODEL` | `gemini-4-hydrogen` | `gpt-4.1` | `claude-sonnet-4-20250514` |
-| `EMBEDDING_MODEL` | `gemini-embedding-001` *(or `gemini-embedding-2`)* | `text-embedding-3-small` | *(uses Gemini/OpenAI embeddings)* |
+| `VOICE_MODEL` | `gemini-3.1-flash-lite` (`thinking_level="minimal"`) | `gpt-4.1-mini` / `gpt-4.1` | `claude-sonnet-4-20250514` |
+| `VISION_MODEL` | `gemini-4-hydrogen` *(auto-fallback to `gemini-3.1-flash-lite` on 12s timeout)* | `gpt-4.1` / `gpt-4.1-mini` | `claude-sonnet-4-20250514` |
+| `EMBEDDING_MODEL` | `gemini-embedding-001` | `text-embedding-3-small` | *(uses Gemini/OpenAI embeddings)* |
 
-- Uses LangChain's provider adapters (`langchain-google-genai`, `langchain-openai`, `langchain-anthropic`) exposing a unified `BaseChatModel` supporting `astream` + `.bind_tools(...)` + `.with_structured_output(...)` + multimodal image content blocks.
-- Pricing table (`app/services/pricing.json`) maps each model ID to per-1M input/cached/output token rates for Dashboard `DR-07` cost estimation.
+- Direct official async SDK clients (`google-genai`, `openai`, `anthropic`) behind a thin `VoiceLLMClient` protocol emitting typed `TurnEvent` streams (`kind="text"`, `kind="tool_call"`, `kind="usage"` capturing exact provider `usage_metadata`).
+- Pricing table (`MODEL_PRICING_PER_1M` in `app/services/telemetry_service.py`) maps each model ID to per-1M uncached input, cached input, and output token rates for Dashboard `DR-07` cost estimation.
 
 ---
 
@@ -474,14 +481,17 @@ Served directly from FastAPI at `GET /` (zero separate frontend deploy required)
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/` | `GET` | Serves `app/static/dashboard.html` (Judge Quick-Start Strip + Live Call Monitor + Claims/Drafts Queue + Evidence & Guardrail Inspector + Collapsible Call Telemetry) |
-| `/api/events/stream` | `GET` (SSE) | Pushes real-time JSON events (`call_started`, `stage_changed`, `transcript`, `photo_attached`, `guardrail_event`, `claim_created`, `claim_updated`, `telemetry_updated`, `call_ended`) in `< 500ms` |
-| `/api/claims` | `GET` | Returns submitted claims, dropped drafts, escalations, and callback requests with photo counts and guardrail badges |
+| `/` | `GET` | Serves `app/static/dashboard.html` (Judge Quick-Start Strip + Live Call Monitor with Intake Sub-Stages & auto-pinned transcript + Claims/Drafts Queue + Evidence & Guardrail Inspector + Collapsible Call Telemetry with `Selected Call \| All Calls` toggle) |
+| `/api/config` | `GET` | Public hotline number, fallback demo PIN (`2468`), active provider/models, and live active calls snapshot |
+| `/api/events/stream` | `GET` (SSE) | Pushes real-time JSON events (`call_started`, `stage_changed`, `transcript`, `photo_attached`, `claim_created`, `claim_updated`, `telemetry_updated`, `call_ended`) in `< 500ms` |
+| `/api/claims` | `GET` | Returns submitted claims, dropped drafts, escalations/callbacks, and live active calls (including 6-step `intake_substeps`) |
 | `/api/claims/{claim_id}` | `GET` | Returns full claim details, policy coverages/limits, attached `PhotoEvidence` items, and `GuardrailAuditEvent` timeline |
-| `/api/claims/{claim_id}/status` | `PATCH` | **1-Click Adjuster Status Update (`DR-05`):** validates status enum (`submitted`, `in_review`, `approved`, `needs_info`, `closed`), updates Postgres immediately, broadcasts `claim_updated` SSE event |
+| `/api/claims/{claim_id}/status` | `PATCH` | **1-Click Adjuster Status Update (`DR-05`):** validates status enum (`submitted`, `coverage_review`, `in_review`, `approved`, `needs_info`, `closed`), updates DB immediately, broadcasts `claim_updated` SSE event |
 | `/api/photos/{photo_id}` | `GET` | Streams stored MMS damage photo thumbnail/image to the dashboard |
-| `/api/telemetry` | `GET` | Returns recent & active `call_telemetry` rows with LangSmith trace URLs |
-| `/health` | `GET` | Liveness + Postgres connectivity + configured provider/model check (no secret values exposed) |
+| `/api/photos/{photo_id}` | `DELETE` | Deletes `PhotoEvidence` row, unlinks image inside `PHOTO_STORAGE_DIR`, prunes active call memory, resets `photo_evidence_status="pending"` when 0 remain, and publishes SSE `claim_updated` |
+| `/api/photos/upload` | `POST` | Direct judge/tester photo upload sharing the exact same `process_inbound_photo()` Vision + active-call bridge as `/mms` |
+| `/api/telemetry` | `GET` | Returns recent & active `call_telemetry` rows enriched with `claim_number`, `call_outcome`, `total_responses`, `in_progress`, exact token/cost breakdown, and org-scoped LangSmith peek URLs (`GET /api/v1/sessions`) |
+| `/health` | `GET` | Liveness + Postgres/SQLite connectivity + configured provider/model + LangSmith status (no secret values exposed) |
 
 ---
 
@@ -502,13 +512,14 @@ Served directly from FastAPI at `GET /` (zero separate frontend deploy required)
 
 ## 9. Deployment Topology (Railway) & Phased Build Plan
 
-### 9.1 Railway Setup
-- **Service 1 (Web):** Python 3.12+ container (`uvicorn app.main:app --host 0.0.0.0 --port $PORT`), always-on (no sleep), persistent mounted volume at `/data/photos`.
-- **Service 2 (Database):** Railway managed **PostgreSQL** with `CREATE EXTENSION IF NOT EXISTS vector;` enabled on startup.
+### 9.1 Railway Production Setup (Live)
+- **Live URL:** https://claimconnect-voice-agent-production.up.railway.app/
+- **Service 1 (Web):** Python 3.12 container (`Dockerfile` + `railway.toml`, `numReplicas = 1`, `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080}`), always-on, persistent mounted volume at `/app/data` (`PHOTO_STORAGE_DIR=/app/data/photos`).
+- **Service 2 (Database):** Railway managed **PostgreSQL** (`DATABASE_URL=${{Postgres.DATABASE_URL}}`); startup isolates `CREATE EXTENSION IF NOT EXISTS vector` in its own transaction before `Base.metadata.create_all` so standard Postgres boots cleanly without aborting schema creation.
 - **Twilio Console Wiring (on `+1 507 690 6958`):**
-  - Voice Webhook (`A call comes in`): `POST https://<app>.up.railway.app/twiml`
-  - Messaging Webhook (`A message comes in`): `POST https://<app>.up.railway.app/mms`
-- **Account Upgrade Milestone:** Redeem Jan 5, 2027 $25 promo credit to remove Trial restrictions well before Jan 25 judge testing.
+  - Voice Webhook (`A call comes in`): `POST https://claimconnect-voice-agent-production.up.railway.app/twiml`
+  - Messaging Webhook (`A message comes in`): `POST https://claimconnect-voice-agent-production.up.railway.app/mms`
+- **Account Upgrade Milestone:** Redeem Jan 5, 2027 `$25` promo credit to remove Twilio Trial prompt well before Jan 25 judge testing.
 
 ### 9.2 Phased Implementation Milestones (Step 4 — After Design Sign-Off)
 1. **Milestone 1 — Walking Skeleton:** FastAPI skeleton, `/health`, `/twiml`, `/ws` Conversation Relay streaming with `llm_factory` (Gemini), barge-in cancellation, anti-loop silence guard, and local ngrok test call to `+1 507 690 6958`.

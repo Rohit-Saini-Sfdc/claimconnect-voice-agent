@@ -15,10 +15,10 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 | Step 0 | Hackathon Research, Use Case Selection & Repo Creation | Done | 2026-12-21 – 2026-12-24 |
 | Step 1 | Enroll in Hackathon & Set Up Twilio Account | Done | 2026-12-24 |
 | Step 2 | Provision Twilio Phone Number (Voice + SMS + MMS) & Billing/Promo | Number Ready (Promo Pending Jan 5) | 2026-12-24 |
-| Step 3 | Requirements, Specs & Technical Design (FRD → Specs → Tech Design) | Complete — Ready for Final Review | 2026-12-24 |
-| Step 4 | Incremental Build & Local End-to-End Call Testing | Done (Milestones 1, 2 & 3 Complete & Live!) | 2026-12-24 |
-| Step 5 | Deployment, Observability & Evals | Pending | — |
-| Step 6 | Demo Video & Devpost Submission | Pending | — |
+| Step 3 | Requirements, Specs & Technical Design (FRD → Specs → Tech Design) | Complete (Approved) | 2026-12-24 |
+| Step 4 | Incremental Build & Local End-to-End Call Testing | Done (Milestones 1–4b Complete) | 2026-12-24 – 2026-12-26 |
+| Step 5 | Live Railway Deployment, Production Hardening & Observability | Live on Railway (Twilio Promo Upgrade Pending Jan 5) | 2026-12-26 |
+| Step 6 | Demo Video & Devpost Submission | Demo Script Ready (Recording Pending) | — |
 
 ---
 
@@ -71,7 +71,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 ---
 
 ## Step 3: Requirements, Specs & Technical Design
-**Status:** In Progress *(2026-12-24 — strictly no code until all 3 docs are reviewed & signed off)*
+**Status:** Done *(2026-12-24 — updated continuously to stay aligned with production code)*
 
 - [x] **3.0 — 3-Round Requirements & Architecture Grill:** Locked in hybrid Twilio Verify + PIN fallback, unknown judge demo policy auto-provisioning, mid-call MMS + skip path, all 6 user journeys (`J1`–`J6`), all 5 deterministic guardrails (`GR-01`–`GR-05`), live Adjuster Review Dashboard with 1-click status updates, model-agnostic LLM factory (Google Gemini default + OpenAI/Claude swap), Postgres + `pgvector` + Mem0, LangSmith evals, and Railway hosting.
 - [x] **3.1 — Functional Requirements Document ([docs/01-FRD.md](./docs/01-FRD.md)):** Approved v1.3 (added structured Postgres storage & deterministic verification for policy coverages, dollar limits, active start/end dates, and covered vehicles; RAG reserved strictly for unstructured policy clause wording; no MCP required in V1).
@@ -82,7 +82,7 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 ---
 
 ## Step 4: Incremental Build & Local Phone Testing
-**Status:** In Progress *(2026-12-24)*
+**Status:** Done *(2026-12-24 – 2026-12-26)*
 
 - [x] **4.1 — Walking Skeleton ("Hello World" Live Call Echo):**
   - Added `.gitignore`, MIT `LICENSE`, minimal `requirements.txt`, `.env.example`, `app/main.py` (`/health`, `/twiml`, `/ws` Conversation Relay echo + DTMF + `"goodbye"` auto-disconnect), and `tests/test_step4_1.py` (3/3 passing).
@@ -114,14 +114,34 @@ A chronological, step-by-step record of how **ClaimConnect Voice Agent** is bein
 
 ---
 
-## Upcoming Steps *(Deferred Until Near Submission)*
+## Step 5: Live Railway Deployment, Production Hardening & Observability
+**Status:** Live on Railway *(2026-12-26 — Twilio `$25` promo upgrade pending Jan 5, 2027)*
 
-### Step 5: Live Railway Deployment & Twilio Upgrade
-- [ ] Redeem `$25` Twilio hackathon promo code after **Jan 5, 2027** to upgrade off Trial (removes trial prompt for cold judge calls).
-- [ ] Deploy repo to Railway (`New Project -> Deploy from GitHub`), attach PostgreSQL (`pgvector`) + `/app/data` volume, configure env vars, and point `+1 507 690 6958` Voice (`/twiml`) & Messaging (`/mms`) webhooks to Railway.
-- [ ] Run end-to-end live phone QA (Call #1 + mid-call MMS → 1-click `In Review` → Call #2).
+- [x] **5.1 — Voice Persona, Guardrail & Intake Hardening (`75e9e6a` → `52dfb90`):**
+  - Switched Sarah's default TTS voice to warm female Google Journey (`en-US-Journey-O`).
+  - Fixed live Dashboard transcript auto-scroll to stay pinned to newest messages while preserving manual scroll-up.
+  - Upgraded `GR-01` with semantic `confirm_caller_safe` tool + hardened regexes backed by **223 permutation tests** (`50fa259`), eliminating bare-`"Yes"` false 911 escalations.
+  - Enforced strict 1 verification attempt per turn (`470ada1`) and enabled real **Twilio Verify v2 SMS OTP** (bypassing US A2P 10DLC carrier delays).
+  - Enforced warm, strict **1-question-at-a-time sequential intake** (`0ba7f86`) via single-field prompt isolation and auto-inference of `incident_type` from caller description.
+  - Captured exact provider `usage_metadata` token counts & rendered interactive KPI cards (`52dfb90`).
+- [x] **5.2 — Live Railway Production Launch (`028bcf2`):**
+  - Isolated `CREATE EXTENSION IF NOT EXISTS vector` in its own transaction (`app/db/database.py`) for clean Railway Managed PostgreSQL startup.
+  - Deployed live at **https://claimconnect-voice-agent-production.up.railway.app/** with Railway Managed PostgreSQL, `/app/data` persistent photo volume, LangSmith project `claimconnect-Twilio-Hackathon`, and permanent Twilio Voice (`/twiml`) & Messaging (`/mms`) webhooks on `+1 507 690 6958`.
+- [x] **5.3 — Post-Launch Production Polish & Live-Call Bug Fixes (`a968dc1` → `74a04f6`):**
+  - Added out-of-call `CLM-XXXX` owner-scoped MMS caption routing & mid-call plain-SMS (`NumMedia=0`) spoken nudge (`a968dc1`).
+  - Fixed org-scoped **LangSmith** trace peek URLs via non-deprecated `GET /api/v1/sessions` and added live 6-step **Intake Sub-Stages row** (`9800099`).
+  - Added `DELETE /api/photos/{photo_id}` & red Delete Photo button on the Dashboard (`0858524`).
+  - Added pre-streaming durable state commits (`on_state_commit` / `_state_commit_var`) so mid-TTS barge-in cancellations never roll back `stage`/`intent`/`otp_sent` (`0c85077`).
+  - Upgraded `DR-07` Call Telemetry with `claim_number`/`call_outcome` badges, `total_responses` (`completed + interrupted`), local Started time, claim-click sync, and **`Selected Call | All Calls (N)`** toggle (`914c921`).
+  - Fixed Python 3.12 Docker `Any` annotation import in `app/main.py` and added an automated AST Python 3.12 compatibility guard test (`82b9610`).
+  - Eliminated duplicate SMS OTPs by omitting `send_verification_otp` once `otp_sent=True` and adding a Python idempotency guard (`74a04f6`).
+  - Verified live production end-to-end (Call #1 `CLM-1001`, Safety Escalation, Call #2 live `In Review` status + deductible/rental SQL Q&A + prompt-injection blocks) and **267/267 automated pytest tests passing**.
+- [ ] **5.4 — Redeem `$25` Twilio Hackathon Promo Code (After Jan 5, 2027):** Upgrade off Twilio Trial so judges dialing cold never hear the Twilio trial banner.
 
-### Step 6: Optional Polish, Demo Video & Devpost Submission
-- [ ] *(Optional end-of-project polish)* Create a free-tier Mem0 Cloud account (`app.mem0.ai`) and set `MEM0_API_KEY` on Railway for managed Mem0 Cloud semantic memory across redeployments (falls back cleanly to `./data/caller_memory.json` until then).
-- [ ] *(Optional)* Add free `LANGSMITH_API_KEY` + `LANGSMITH_TRACING=true` and run `.venv/bin/python -m evals.run_evals --mode live --upload-langsmith` for shareable cloud traces & scorecard.
+---
+
+## Step 6: Optional Polish, Demo Video & Devpost Submission
+- [x] Created `2:45` high-impact recording script & checklist in [docs/DEMO-SCRIPT.md](./docs/DEMO-SCRIPT.md).
+- [ ] *(Optional)* Create a free-tier Mem0 Cloud account (`app.mem0.ai`) and set `MEM0_API_KEY` on Railway (falls back cleanly to `/app/data/caller_memory.json` until then).
+- [ ] *(Optional)* Run `.venv/bin/python -m evals.run_evals --mode live --upload-langsmith` to publish a live LangSmith experiment scorecard.
 - [ ] Record ≤ 3-minute public YouTube demo video (live call in first 10–15 seconds), update README/Devpost video link, verify live judge phone number, and submit on Devpost before **Jan 25, 2027, 5:00 PM PT** (then freeze repo).

@@ -42,15 +42,15 @@ A living record of every major product, architecture, and infrastructure decisio
 ---
 
 ### DEC-02: LLM & Vision Provider Strategy
-- **Decision:** Build a **model-agnostic factory** (`app/agent/llm_factory.py`) defaulting to **Google Gemini 4 (`gemini-4-hydrogen`)** for streaming voice and MMS vision (with `gemini-embedding-001` for RAG), and 1-env-var swap to **OpenAI** (`gpt-4.1` / `gpt-4.1-mini`) or **Anthropic** (`claude-sonnet`).
+- **Decision:** Build a **model-agnostic factory** (`app/agent/llm_factory.py` & `app/agent/vision_service.py`) defaulting to **Google Gemini** — **`gemini-3.1-flash-lite`** (`thinking_level="minimal"`) for sub-second streaming voice turns, **`gemini-4-hydrogen`** (`thinking_budget=0`, with automatic 12s timeout fallback to `gemini-3.1-flash-lite`) for observable-only MMS vision, and **`gemini-embedding-001`** for policy RAG — with 1-env-var swap to **OpenAI** (`gpt-4.1` / `gpt-4.1-mini`) or **Anthropic** (`claude-sonnet-4-20250514`).
 - **Owner:** Rohit Kumar Saini
 - **Alternatives Considered:**
   1. *Gemini 4 Live (`gemini-4-live`) + Twilio Media Streams* — Ultra-low speech-to-speech latency with native 8kHz telephony VAD and 2,000+ voices, but requires a custom Twilio μ-law ↔ PCM audio bridge and locks the voice channel to one vendor.
-  2. *OpenAI-only (`gpt-4.1` / `gpt-4o`)* — Strong tool reliability, higher API cost during heavy dev/eval runs.
-  3. *Claude-only* — Great tone and safety adherence, higher cost and slightly higher TTFT for voice.
-  4. *OpenAI Realtime Speech-to-Speech* — Very low latency, locks architecture tightly to one vendor and bypasses standard LangGraph streaming pipelines.
-- **Why:** `gemini-4-hydrogen` delivers fast streaming TTFT, strong agentic tool calling, native multimodal vision, and low cost (ideal for 19-case eval loops), while keeping the codebase provider-agnostic lets us benchmark Gemini 4 vs. OpenAI in LangSmith without writing raw audio codec bridges.
-- **Review:** Approved `2026-12-24`. Revisit after Milestone 1–2 LangSmith latency and tool-calling accuracy benchmarks.
+  2. *`gemini-4-hydrogen` for voice turns too* — Live TTFT benchmark measured `1,541ms` warm TTFT vs. `348ms` on `gemini-3.1-flash-lite`; splitting fast voice (`3.1-flash-lite`) and deep vision (`4-hydrogen`) delivers the best latency + accuracy trade-off.
+  3. *OpenAI-only (`gpt-4.1` / `gpt-4o`)* — Strong tool reliability, higher API cost during heavy dev/eval runs.
+  4. *Claude-only* — Great tone and safety adherence, higher cost and slightly higher TTFT for voice.
+- **Why:** Delivers sub-second streaming TTFT (`~350–600ms`), strong structured tool calling, native multimodal vision, and sub-cent per-call cost (`~$0.0003–$0.006`/call), while keeping the codebase provider-agnostic via direct official SDK adapters.
+- **Review:** Approved `2026-12-24`; benchmarked and confirmed live on Railway `2026-12-26`.
 
 ---
 
@@ -96,7 +96,7 @@ A living record of every major product, architecture, and infrastructure decisio
   2. *Pre-seeded personas only (judge must read README policy #/DOB/ZIP)* — High friction during 2-minute judge testing.
   3. *Web pre-registration form before calling* — Extra step before dialing the hotline.
 - **Why:** Guarantees zero dead ends for any Devpost judge dialing `+1 507 690 6958` cold, proves real Twilio Verify integration on upgraded accounts, and enables an instant Call #1 → Dashboard toggle → Call #2 memory loop.
-- **Review:** Approved `2026-12-24`. Verify Twilio Verify end-to-end immediately after Jan 5 account upgrade.
+- **Review:** Approved `2026-12-24`. Twilio Verify v2 real SMS OTP verified live on Railway `2026-12-26` (with single-OTP idempotency guard); full judge cold-call experience completes once Trial is upgraded after Jan 5.
 
 ---
 
@@ -140,7 +140,7 @@ A living record of every major product, architecture, and infrastructure decisio
   2. *Fly.io + Supabase/Neon* — Great global edge WebSockets, but splits app + DB across two platforms with extra CLI/networking setup.
   3. *AWS ECS / GCP Cloud Run* — Cloud Run has WebSocket timeout limits & IAM/VPC overhead; slower to ship in a 5-week hackathon.
 - **Why:** Single dashboard, instant GitHub auto-deploy, always-on WebSockets, one-click managed Postgres (`pgvector`), persistent volume support, and low cost (~$5/month Hobby tier).
-- **Review:** Approved `2026-12-24`. Revisit in Milestone 4 if Railway persistent volume or WebSocket stability shows any issue during load testing.
+- **Review:** Approved `2026-12-24`. Deployed live at https://claimconnect-voice-agent-production.up.railway.app/ (`2026-12-26`) with Railway Managed Postgres + `/app/data` persistent volume and clean pgvector transaction fallback.
 
 ---
 
@@ -151,7 +151,7 @@ A living record of every major product, architecture, and infrastructure decisio
   1. *Structured console logs only* — Misses LangSmith eval dashboard signal expected in FDE interviews.
   2. *LangSmith only (no dashboard telemetry)* — Judges viewing the live web app wouldn't immediately see real-time latency and token/cost discipline.
 - **Why:** Combines external enterprise tracing/evals (LangSmith) with immediate visual proof during live judge demos.
-- **Review:** Approved `2026-12-24`. Confirm PII/OTP scrubbing before enabling LangSmith traces in Milestone 2.
+- **Review:** Approved `2026-12-24`. Live on Railway (`2026-12-26`) with exact provider `usage_metadata` tokens, `Selected Call | All Calls` dashboard rollup, and org-scoped LangSmith peek URLs resolved via non-deprecated `GET /api/v1/sessions`.
 
 ---
 
