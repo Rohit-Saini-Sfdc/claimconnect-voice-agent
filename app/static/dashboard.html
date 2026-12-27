@@ -88,10 +88,76 @@
     .judge-steps { font-size: 0.84rem; color: #cbd5f5; }
     .judge-steps strong { color: #7dd3fc; }
 
-    /* Main Grid */
+    /* Main Workspace Tabs */
+    .main-nav {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .main-tab-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--panel);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 9px 16px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .main-tab-btn:hover {
+      border-color: var(--accent);
+      color: var(--text);
+    }
+    .main-tab-btn.active {
+      background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(99,102,241,0.22));
+      color: #fff;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(56,189,248,0.25);
+    }
+    .tab-pill {
+      font-size: 0.72rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--panel-alt);
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .tab-pill.live {
+      background: rgba(34,197,94,0.22);
+      color: #86efac;
+      border: 1px solid rgba(34,197,94,0.45);
+    }
+    .workspace-pane { display: none; }
+    .workspace-pane.active { display: block; }
+
+    /* Full-Width Live Call Split Layout */
+    .live-call-card {
+      background: #0d1429;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .live-call-body {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+      align-items: start;
+      margin-top: 12px;
+    }
+    @media (max-width: 1024px) { .live-call-body { grid-template-columns: 1fr; } }
+
+    /* Main Grid (Claims & Inspector Tab) */
     .grid {
       display: grid;
-      grid-template-columns: 1.05fr 1.35fr;
+      grid-template-columns: 0.95fr 1.45fr;
       gap: 16px;
       align-items: start;
     }
@@ -145,48 +211,49 @@
       background: rgba(34,197,94,0.15); color: #86efac; border-color: rgba(34,197,94,0.38);
     }
     .screen-pop {
-      background: rgba(15, 23, 42, 0.85);
+      background: rgba(15, 23, 42, 0.9);
       border: 1px solid rgba(245, 158, 11, 0.35);
-      border-radius: 9px;
-      padding: 9px 11px;
-      margin: 8px 0 10px;
-      font-size: 0.77rem;
+      border-radius: 10px;
+      padding: 13px 15px;
+      margin: 0;
+      font-size: 0.82rem;
     }
     .screen-pop.verified {
       border-color: rgba(34, 197, 94, 0.4);
     }
     .screen-pop-head {
       display: flex; justify-content: space-between; align-items: center;
-      flex-wrap: wrap; gap: 6px; margin-bottom: 6px;
+      flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
     }
     .screen-pop-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-      gap: 6px 10px; margin-top: 4px;
+      display: grid; grid-template-columns: 1fr;
+      gap: 10px; margin-top: 4px;
     }
     .screen-pop-k {
-      font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.04em;
-      color: var(--muted); display: block;
+      font-size: 0.69rem; text-transform: uppercase; letter-spacing: 0.05em;
+      color: var(--muted); display: block; margin-bottom: 3px;
     }
     .claim-pill-btn {
       display: inline-flex; align-items: center; gap: 4px;
       background: rgba(56,189,248,0.14); color: #bae6fd;
       border: 1px solid rgba(56,189,248,0.35); border-radius: 6px;
-      padding: 2px 7px; font-size: 0.71rem; font-weight: 600; cursor: pointer;
-      margin: 2px 4px 2px 0;
+      padding: 4px 9px; font-size: 0.76rem; font-weight: 600; cursor: pointer;
+      margin: 2px 6px 2px 0;
     }
     .claim-pill-btn:hover { background: rgba(56,189,248,0.26); }
 
-    /* Live Transcript */
+    /* Live Transcript (Full-Height Workspace) */
     .transcript {
-      max-height: 220px; overflow-y: auto;
-      background: #0c1226; border: 1px solid var(--border);
-      border-radius: 8px; padding: 10px;
-      display: flex; flex-direction: column; gap: 7px;
+      min-height: 360px;
+      max-height: 460px; overflow-y: auto;
+      background: #090e1f; border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px;
+      display: flex; flex-direction: column; gap: 9px;
     }
-    .bubble { font-size: 0.82rem; padding: 6px 10px; border-radius: 8px; max-width: 92%; }
+    .bubble { font-size: 0.88rem; padding: 8px 12px; border-radius: 10px; max-width: 88%; line-height: 1.5; }
     .bubble.sarah { background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.25); align-self: flex-start; }
     .bubble.caller { background: rgba(167,139,250,0.14); border: 1px solid rgba(167,139,250,0.28); align-self: flex-end; }
-    .bubble-role { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+    .bubble-role { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
 
     /* Tabs & Queue */
     .tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
@@ -350,60 +417,82 @@
       </div>
     </div>
 
-    <div class="grid">
-      <!-- LEFT COLUMN: Active Call Monitor + Queue -->
-      <div>
-        <!-- DR-01: Active Call Live Monitor -->
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">Live Call Monitor</span>
-            <span class="subtext" id="active-call-count">0 active calls</span>
-          </div>
-          <div id="active-calls-body">
-            <div class="empty">No active phone call right now. Dial the hotline above to watch live turns &amp; MMS photos appear here in real time.</div>
-          </div>
-        </div>
+    <!-- Top-Level Workspace Navigation Tabs -->
+    <div class="main-nav" role="tablist" aria-label="Dashboard Workspaces">
+      <button class="main-tab-btn active" id="nav-tab-live" role="tab" aria-selected="true" onclick="setMainTab('live')">
+        <span>Live Call Monitor</span>
+        <span class="tab-pill" id="nav-live-pill">0 active</span>
+      </button>
+      <button class="main-tab-btn" id="nav-tab-claims" role="tab" aria-selected="false" onclick="setMainTab('claims')">
+        <span>Claims, Evidence &amp; Telemetry</span>
+        <span class="tab-pill" id="nav-claims-pill">0 claims</span>
+      </button>
+    </div>
 
-        <!-- DR-02: Claims, Drafts & Escalations Queue -->
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">Claims, Drafts &amp; Safety Queue</span>
+    <!-- WORKSPACE TAB 1: Full-Width Live Call Monitor (DR-01) -->
+    <div class="workspace-pane active" id="pane-live">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <span class="card-title">Live Call Monitor</span>
+            <span class="subtext" style="margin-left:8px;">Real-time stage progression, Adjuster CTI Caller Screen-Pop, MMS photos &amp; live transcript</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="subtext" id="active-call-count">0 active calls</span>
             <button class="btn" onclick="refreshAll()" style="padding:4px 10px;font-size:0.74rem;">Refresh</button>
           </div>
-          <div class="tabs">
-            <button class="tab-btn active" id="tab-submitted" onclick="setTab('submitted')">Submitted Claims (<span id="cnt-submitted">0</span>)</button>
-            <button class="tab-btn" id="tab-drafts" onclick="setTab('drafts')">Dropped Drafts (<span id="cnt-drafts">0</span>)</button>
-            <button class="tab-btn" id="tab-callbacks" onclick="setTab('callbacks')">Escalations &amp; Callbacks (<span id="cnt-callbacks">0</span>)</button>
-          </div>
-          <div class="queue-list" id="queue-list">
-            <div class="empty">Loading queue…</div>
-          </div>
+        </div>
+        <div id="active-calls-body">
+          <div class="empty" style="padding:36px 12px;">No active phone call right now. Dial the hotline to watch live turns, Adjuster CTI Screen-Pop, and MMS photos appear here in full width.</div>
         </div>
       </div>
+    </div>
 
-      <!-- RIGHT COLUMN: Claim Evidence & Guardrail Inspector -->
-      <div>
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">Claim Evidence, Policy &amp; Guardrail Inspector</span>
-            <span class="subtext" id="inspector-sub">Select any claim or draft from the queue</span>
-          </div>
-          <div id="inspector-body">
-            <div class="empty">Select a submitted claim or dropped draft on the left to view incident details, policy coverages, MMS damage photos, guardrail audit timeline, and 1-click adjuster status controls.</div>
+    <!-- WORKSPACE TAB 2: Claims Queue, Claim Evidence Inspector & Call Telemetry -->
+    <div class="workspace-pane" id="pane-claims">
+      <div class="grid">
+        <!-- LEFT COLUMN: Claims, Drafts & Safety Queue (DR-02) -->
+        <div>
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">Claims, Drafts &amp; Safety Queue</span>
+              <button class="btn" onclick="refreshAll()" style="padding:4px 10px;font-size:0.74rem;">Refresh</button>
+            </div>
+            <div class="tabs">
+              <button class="tab-btn active" id="tab-submitted" onclick="setTab('submitted')">Submitted Claims (<span id="cnt-submitted">0</span>)</button>
+              <button class="tab-btn" id="tab-drafts" onclick="setTab('drafts')">Dropped Drafts (<span id="cnt-drafts">0</span>)</button>
+              <button class="tab-btn" id="tab-callbacks" onclick="setTab('callbacks')">Escalations &amp; Callbacks (<span id="cnt-callbacks">0</span>)</button>
+            </div>
+            <div class="queue-list" id="queue-list">
+              <div class="empty">Loading queue…</div>
+            </div>
           </div>
         </div>
 
-        <!-- DR-07: Collapsible Live Call Telemetry & Cost Analytics -->
-        <div class="card">
-          <details class="telemetry" id="telemetry-panel">
-            <summary>
-              <span>Live Call Telemetry &amp; Estimated Cost Analytics (DR-07)</span>
-              <span class="subtext">Click to expand · Estimates only, not a billing statement</span>
-            </summary>
-            <div id="telemetry-body" style="margin-top:10px;">
-              <div class="empty">No call telemetry recorded yet.</div>
+        <!-- RIGHT COLUMN: Claim Evidence, Policy & Guardrail Inspector + Telemetry -->
+        <div>
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">Claim Evidence, Policy &amp; Guardrail Inspector</span>
+              <span class="subtext" id="inspector-sub">Select any claim or draft from the queue</span>
             </div>
-          </details>
+            <div id="inspector-body">
+              <div class="empty">Select a submitted claim or dropped draft on the left to view incident details, policy coverages, MMS damage photos, guardrail audit timeline, and 1-click adjuster status controls.</div>
+            </div>
+          </div>
+
+          <!-- DR-07: Collapsible Live Call Telemetry & Cost Analytics -->
+          <div class="card">
+            <details class="telemetry" id="telemetry-panel">
+              <summary>
+                <span>Live Call Telemetry &amp; Estimated Cost Analytics (DR-07)</span>
+                <span class="subtext">Click to expand · Estimates only, not a billing statement</span>
+              </summary>
+              <div id="telemetry-body" style="margin-top:10px;">
+                <div class="empty">No call telemetry recorded yet.</div>
+              </div>
+            </details>
+          </div>
         </div>
       </div>
     </div>
@@ -412,9 +501,25 @@
   <div class="toast" id="toast"></div>
 
   <script>
+    let mainTab = 'live';
     let currentTab = 'submitted';
     let selectedClaimId = null;
     let queueData = { submitted_claims: [], drafts: [], callbacks: [], active_calls: [] };
+
+    function setMainTab(tab) {
+      mainTab = tab === 'claims' ? 'claims' : 'live';
+      document.getElementById('nav-tab-live').classList.toggle('active', mainTab === 'live');
+      document.getElementById('nav-tab-live').setAttribute('aria-selected', String(mainTab === 'live'));
+      document.getElementById('nav-tab-claims').classList.toggle('active', mainTab === 'claims');
+      document.getElementById('nav-tab-claims').setAttribute('aria-selected', String(mainTab === 'claims'));
+      document.getElementById('pane-live').classList.toggle('active', mainTab === 'live');
+      document.getElementById('pane-claims').classList.toggle('active', mainTab === 'claims');
+    }
+
+    function openClaimFromScreenPop(claimId) {
+      setMainTab('claims');
+      inspectClaim(claimId, { syncTelemetry: true });
+    }
 
     const STAGES_ORDER = ['SAFETY_TRIAGE', 'IDENTITY_VERIFICATION', 'VEHICLE_SELECTION', 'INCIDENT_INTAKE', 'EVIDENCE_COLLECTION', 'CONFIRMATION_READBACK', 'WRAP_UP'];
     const STAGE_LABELS = {
@@ -451,10 +556,20 @@
     }
 
     function renderActiveCalls(calls) {
-      document.getElementById('active-call-count').textContent = calls.length + (calls.length === 1 ? ' active call' : ' active calls');
+      const countText = calls.length + (calls.length === 1 ? ' active call' : ' active calls');
+      document.getElementById('active-call-count').textContent = countText;
+      const livePill = document.getElementById('nav-live-pill');
+      if (livePill) {
+        livePill.textContent = calls.length ? `${calls.length} LIVE` : '0 active';
+        livePill.classList.toggle('live', calls.length > 0);
+      }
       const box = document.getElementById('active-calls-body');
       if (!calls.length) {
-        box.innerHTML = '<div class="empty">No active phone call right now. Dial the hotline above to watch live turns &amp; MMS photos appear here in real time.</div>';
+        box.innerHTML = `<div class="empty" style="padding:36px 12px;">
+          <div style="font-size:0.95rem;color:var(--text);margin-bottom:6px;">No active phone call right now</div>
+          <div>Dial the hotline to watch live conversation turns, Intake sub-stages, Adjuster CTI Caller Screen-Pop, and mid-call MMS photos appear here in full width.</div>
+          <div style="margin-top:14px;"><button class="btn" onclick="setMainTab('claims')">View Submitted Claims, Evidence &amp; Telemetry →</button></div>
+        </div>`;
         return;
       }
 
@@ -520,10 +635,10 @@
             return `<span class="tag">${esc(x.coverage_type.replace('_', ' '))}: ${esc(det)}</span>`;
           }).join('');
           const claimBtns = (pv.claims || []).map(cl =>
-            `<button class="claim-pill-btn" onclick="inspectClaim('${esc(cl.claim_id)}', { syncTelemetry: true })">${esc(cl.claim_number || 'Claim')} · ${esc((cl.status || '').replace('_', ' '))}</button>`
+            `<button class="claim-pill-btn" onclick="openClaimFromScreenPop('${esc(cl.claim_id)}')">${esc(cl.claim_number || 'Claim')} · ${esc((cl.status || '').replace('_', ' '))} ↗</button>`
           ).join('');
           const draftBtns = (pv.drafts || []).map(dr =>
-            `<button class="claim-pill-btn" style="border-color:rgba(148,163,184,0.4);color:#cbd5e1;" onclick="inspectClaim('${esc(dr.claim_id)}', { syncTelemetry: true })">Draft · ${esc(dr.location || dr.incident_date || 'In progress')}</button>`
+            `<button class="claim-pill-btn" style="border-color:rgba(148,163,184,0.4);color:#cbd5e1;" onclick="openClaimFromScreenPop('${esc(dr.claim_id)}')">Draft · ${esc(dr.location || dr.incident_date || 'In progress')} ↗</button>`
           ).join('');
           screenPopBody = `
             <div class="screen-pop-grid">
@@ -548,17 +663,22 @@
             ${memHtml}
           </div>`;
         return `
-          <div style="background:#0d1429;border:1px solid #263357;border-radius:10px;padding:12px;margin-bottom:10px;">
+          <div class="live-call-card">
             <div class="row-top">
-              <div><strong>${esc(displayName)}</strong> <span class="subtext">${esc(c.caller_phone_masked)}</span></div>
+              <div><strong style="font-size:1.05rem;">${esc(displayName)}</strong> <span class="subtext" style="margin-left:6px;">${esc(c.caller_phone_masked)}</span></div>
               <div>${authBadge} <span class="badge b-submitted">${esc(c.stage)}</span></div>
             </div>
             <div class="subtext">${displayPol ? 'Policy ' + esc(displayPol) + (c.is_verified ? '' : ' (ANI preview — unverified)') : 'Policy pending verification'}${c.selected_vehicle_name ? ' · ' + esc(c.selected_vehicle_name) : ''} · Photos: ${c.photo_count || 0}</div>
             <div class="stepper">${chips}</div>
             ${subChips}
-            ${screenPopHtml}
-            ${thumbs ? `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">${thumbs}</div>` : ''}
-            <div class="transcript" data-call-sid="${esc(c.call_sid)}" data-msg-count="${transcriptList.length}">${msgs}</div>
+            <div class="live-call-body">
+              <div>
+                <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--muted);margin-bottom:6px;">Live Transcript</div>
+                ${thumbs ? `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">${thumbs}</div>` : ''}
+                <div class="transcript" data-call-sid="${esc(c.call_sid)}" data-msg-count="${transcriptList.length}">${msgs}</div>
+              </div>
+              <div>${screenPopHtml}</div>
+            </div>
           </div>`;
       }).join('');
 
@@ -579,6 +699,11 @@
       document.getElementById('cnt-submitted').textContent = queueData.submitted_claims.length;
       document.getElementById('cnt-drafts').textContent = queueData.drafts.length;
       document.getElementById('cnt-callbacks').textContent = queueData.callbacks.length;
+      const navClaimsPill = document.getElementById('nav-claims-pill');
+      if (navClaimsPill) {
+        const n = queueData.submitted_claims.length;
+        navClaimsPill.textContent = n + (n === 1 ? ' claim' : ' claims');
+      }
 
       const list = document.getElementById('queue-list');
       if (currentTab === 'callbacks') {
