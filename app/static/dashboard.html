@@ -945,6 +945,7 @@
       if (telemetryViewMode === 'all') {
         let sumCompleted = 0, sumInterrupted = 0, sumToolsOk = 0, sumToolsFail = 0;
         let sumDuration = 0, sumInput = 0, sumCached = 0, sumOutput = 0, sumCost = 0;
+        let sumVisCalls = 0, sumVisTok = 0, sumVisCost = 0;
         let claimsCount = 0, ttftWeightedNum = 0, ttftWeightedDen = 0;
         for (const r of latestTelemetryRows) {
           const comp = Number(r.responses_completed || 0);
@@ -957,6 +958,9 @@
           sumInput += Number(r.input_tokens || 0);
           sumCached += Number(r.cached_tokens || 0);
           sumOutput += Number(r.output_tokens || 0);
+          sumVisCalls += Number(r.vision_calls || 0);
+          sumVisTok += Number(r.vision_total_tokens ?? ((r.vision_input_tokens || 0) + (r.vision_output_tokens || 0)));
+          sumVisCost += Number(r.vision_cost_usd || 0);
           sumCost += Number(r.estimated_cost_usd || 0);
           if (r.claim_created) claimsCount += 1;
           const ttft = Number(r.ttft_avg_ms || 0);
@@ -967,7 +971,7 @@
           }
         }
         const sumResponses = sumCompleted + sumInterrupted;
-        const sumTotalTok = sumInput + sumOutput;
+        const sumTotalTok = sumInput + sumOutput + sumVisTok;
         const allCachedPct = sumInput > 0 ? (sumCached / sumInput) * 100 : 0;
         const avgTtftAll = ttftWeightedDen > 0 ? Math.round(ttftWeightedNum / ttftWeightedDen) : 0;
 
@@ -994,30 +998,33 @@
             <div class="tel-kpi-sub">${claimsCount === 1 ? '1 submitted claim' : claimsCount + ' submitted claims'}</div>
           </div>
           <div class="tel-kpi">
-            <div class="tel-kpi-label">Input Tokens</div>
+            <div class="tel-kpi-label">Voice Input</div>
             <div class="tel-kpi-val">${fmtNum(sumInput)}</div>
-            <div class="tel-kpi-sub">all calls combined</div>
+            <div class="tel-kpi-sub">${fmtNum(sumCached)} cached (${allCachedPct.toFixed(1)}%)</div>
           </div>
           <div class="tel-kpi">
-            <div class="tel-kpi-label">Cached Input</div>
-            <div class="tel-kpi-val">${fmtNum(sumCached)}</div>
-            <div class="tel-kpi-sub">${allCachedPct.toFixed(1)}% of input</div>
-          </div>
-          <div class="tel-kpi">
-            <div class="tel-kpi-label">Output Tokens</div>
+            <div class="tel-kpi-label">Voice Output</div>
             <div class="tel-kpi-val">${fmtNum(sumOutput)}</div>
             <div class="tel-kpi-sub">LLM → Twilio TTS</div>
           </div>
           <div class="tel-kpi">
-            <div class="tel-kpi-label">Total Tokens</div>
+            <div class="tel-kpi-label">Vision API</div>
+            <div class="tel-kpi-val">${fmtNum(sumVisCalls)} photo${sumVisCalls === 1 ? '' : 's'}</div>
+            <div class="tel-kpi-sub">${fmtNum(sumVisTok)} tok · $${sumVisCost.toFixed(5)}</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Total Tokens &amp; Cost</div>
             <div class="tel-kpi-val">${fmtNum(sumTotalTok)}</div>
-            <div class="tel-kpi-sub">Est. cost $${sumCost.toFixed(5)}</div>
+            <div class="tel-kpi-sub">Est. $${sumCost.toFixed(5)} (voice + vision)</div>
           </div>`;
       } else {
         const comp = Number(active.responses_completed || 0);
         const intr = Number(active.responses_interrupted || 0);
         const totalResp = Number(active.total_responses ?? (comp + intr));
-        const totalTok = Number(active.total_tokens ?? ((active.input_tokens || 0) + (active.output_tokens || 0)));
+        const visCalls = Number(active.vision_calls || 0);
+        const visTok = Number(active.vision_total_tokens ?? ((active.vision_input_tokens || 0) + (active.vision_output_tokens || 0)));
+        const visCost = Number(active.vision_cost_usd || 0);
+        const totalTok = Number(active.total_tokens ?? ((active.input_tokens || 0) + (active.output_tokens || 0) + visTok));
         const cachedPct = Number(active.cached_pct ?? (active.input_tokens ? ((active.cached_tokens || 0) / active.input_tokens) * 100 : 0));
         const outcomeLabel = active.claim_number || active.call_outcome || (active.claim_created ? 'Claim Created' : 'Status / Inquiry');
 
@@ -1047,24 +1054,24 @@
             <div class="tel-kpi-sub">${active.in_progress ? 'In progress' : 'Call ended'} · ${esc(fmtTime(active.started_at))}</div>
           </div>
           <div class="tel-kpi">
-            <div class="tel-kpi-label">Input Tokens</div>
+            <div class="tel-kpi-label">Voice Input</div>
             <div class="tel-kpi-val">${fmtNum(active.input_tokens)}</div>
-            <div class="tel-kpi-sub">text (Twilio STT → LLM)</div>
+            <div class="tel-kpi-sub">${fmtNum(active.cached_tokens)} cached (${cachedPct.toFixed(1)}%)</div>
           </div>
           <div class="tel-kpi">
-            <div class="tel-kpi-label">Cached Input</div>
-            <div class="tel-kpi-val">${fmtNum(active.cached_tokens)}</div>
-            <div class="tel-kpi-sub">${cachedPct.toFixed(1)}% of input</div>
-          </div>
-          <div class="tel-kpi">
-            <div class="tel-kpi-label">Output Tokens</div>
+            <div class="tel-kpi-label">Voice Output</div>
             <div class="tel-kpi-val">${fmtNum(active.output_tokens)}</div>
             <div class="tel-kpi-sub">LLM → Twilio TTS</div>
           </div>
           <div class="tel-kpi">
-            <div class="tel-kpi-label">Total Tokens</div>
+            <div class="tel-kpi-label">Vision API</div>
+            <div class="tel-kpi-val">${fmtNum(visCalls)} photo${visCalls === 1 ? '' : 's'}</div>
+            <div class="tel-kpi-sub">${fmtNum(visTok)} tok · $${visCost.toFixed(5)}</div>
+          </div>
+          <div class="tel-kpi">
+            <div class="tel-kpi-label">Total Tokens &amp; Cost</div>
             <div class="tel-kpi-val">${fmtNum(totalTok)}</div>
-            <div class="tel-kpi-sub">Est. cost $${Number(active.estimated_cost_usd || 0).toFixed(5)}</div>
+            <div class="tel-kpi-sub">Est. $${Number(active.estimated_cost_usd || 0).toFixed(5)} (voice + vision)</div>
           </div>`;
       }
 
@@ -1081,7 +1088,7 @@
           <table class="tel-table">
             <thead>
               <tr>
-                <th>Started</th><th>Caller</th><th>Outcome</th><th>Model</th><th>Duration</th><th>Avg TTFT</th><th>Resp (Done/Int)</th><th>Tools</th><th>In / Cached / Out (Total)</th><th>Est. Cost</th><th>Trace</th>
+                <th>Started</th><th>Caller</th><th>Outcome</th><th>Model</th><th>Duration</th><th>Avg TTFT</th><th>Resp (Done/Int)</th><th>Tools</th><th>Voice Tokens</th><th>Vision</th><th>Est. Cost</th><th>Trace</th>
               </tr>
             </thead>
             <tbody>
@@ -1089,7 +1096,8 @@
                 const comp = Number(t.responses_completed || 0);
                 const intr = Number(t.responses_interrupted || 0);
                 const totResp = Number(t.total_responses ?? (comp + intr));
-                const tot = Number(t.total_tokens ?? ((t.input_tokens || 0) + (t.output_tokens || 0)));
+                const vCalls = Number(t.vision_calls || 0);
+                const vTok = Number(t.vision_total_tokens ?? ((t.vision_input_tokens || 0) + (t.vision_output_tokens || 0)));
                 const cp = Number(t.cached_pct ?? (t.input_tokens ? ((t.cached_tokens || 0) / t.input_tokens) * 100 : 0));
                 const sel = (telemetryViewMode === 'selected' && t.call_sid === selectedTelemetrySid) ? 'selected' : '';
                 return `
@@ -1102,7 +1110,8 @@
                   <td>${fmtNum(Math.round(t.ttft_avg_ms || 0))}ms</td>
                   <td>${fmtNum(totResp)} <span style="color:var(--muted)">(${fmtNum(comp)}/${fmtNum(intr)})</span></td>
                   <td>${fmtNum(t.tools_succeeded)} / ${fmtNum(t.tools_failed)}</td>
-                  <td>${fmtNum(t.input_tokens)} / ${cp.toFixed(0)}% / ${fmtNum(t.output_tokens)} (${fmtNum(tot)})</td>
+                  <td>${fmtNum(t.input_tokens)} / ${cp.toFixed(0)}% / ${fmtNum(t.output_tokens)}</td>
+                  <td>${vCalls ? `${fmtNum(vCalls)} <span style="color:var(--muted)">(${fmtNum(vTok)} tok)</span>` : '<span style="color:var(--muted)">—</span>'}</td>
                   <td>$${Number(t.estimated_cost_usd || 0).toFixed(5)}</td>
                   <td>${t.langsmith_run_url ? `<a href="${esc(t.langsmith_run_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--accent)">LangSmith ↗</a>` : '<span style="color:var(--muted)">Local</span>'}</td>
                 </tr>`;

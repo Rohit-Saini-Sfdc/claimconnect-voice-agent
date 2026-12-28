@@ -869,12 +869,46 @@ class StageGatedToolRegistry:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         decision = str(args.get("decision", "")).strip().lower()
         if decision == "same_incident":
+            unattached_photos = 0
+            draft_id = state.get("draft_claim_id")
+            if draft_id:
+                from sqlalchemy import func, select
+                from app.db.models import PhotoEvidence
+
+                async with self.db.session() as sess:
+                    unattached_photos = int(
+                        (
+                            await sess.execute(
+                                select(func.count(PhotoEvidence.photo_id)).where(
+                                    PhotoEvidence.claim_id == draft_id
+                                )
+                            )
+                        ).scalar_one()
+                        or 0
+                    )
+                    if unattached_photos > 0:
+                        await log_guardrail_event(
+                            sess,
+                            call_sid,
+                            "GR-03",
+                            "enforced",
+                            f"Kept existing duplicate claim read-only; {unattached_photos} draft photo(s) not auto-transferred.",
+                            claim_id=draft_id,
+                        )
+            result_payload: dict[str, Any] = {
+                "ok": True,
+                "action": "stopped_duplicate",
+                "existing_claims": state.get("potential_duplicates") or [],
+                "unattached_draft_photos": unattached_photos,
+            }
+            if unattached_photos > 0:
+                result_payload["note"] = (
+                    "Existing duplicate claim was kept read-only. Inform the caller that photos texted "
+                    "on this call were NOT automatically moved onto the existing claim, and they can text "
+                    "photos with the existing claim number if they want to add them."
+                )
             return (
-                {
-                    "ok": True,
-                    "action": "stopped_duplicate",
-                    "existing_claims": state.get("potential_duplicates") or [],
-                },
+                result_payload,
                 {"stage": ClaimStage.WRAP_UP.value},
             )
         return (

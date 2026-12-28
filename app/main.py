@@ -700,17 +700,25 @@ async def conversation_relay_ws(ws: WebSocket):
         stream_buf = ""
         streamed_parts: list[str] = []
         first_token_ms: float | None = None
-        prior_tool_len = len(call_state.get("last_tool_results") or [])
+        pre_photo_count = 0
 
         if live_session is not None:
-            live_session.transcript.append(
-                {
-                    "speaker": "caller",
-                    "text": user_text,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+            async with live_session.state_lock:
+                pre_photo_count = len(live_session.photos)
+                state_snapshot: ClaimAgentState = {
+                    **call_state,
+                    "history": list(call_state.get("history") or []),
                 }
-            )
+                live_session.transcript.append(
+                    {
+                        "speaker": "caller",
+                        "text": user_text,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
             event_bus.publish("transcript", live_session.to_dashboard_dict())
+        else:
+            state_snapshot = call_state
 
         async def on_token(chunk: str) -> None:
             nonlocal stream_buf, first_token_ms
@@ -725,7 +733,13 @@ async def conversation_relay_ws(ws: WebSocket):
                     await send_json_safe({"type": "text", "token": emit, "last": False})
 
         def on_state_commit(delta: dict[str, Any]) -> None:
-            call_state.update(delta)
+            filtered = dict(delta)
+            if live_session is not None and len(live_session.photos) > pre_photo_count:
+                filtered.pop("photo_evidence_status", None)
+                filtered.pop("photo_decision_made", None)
+                if not filtered.get("submitted_claim_id") and call_state.get("draft_claim_id"):
+                    filtered.setdefault("draft_claim_id", call_state["draft_claim_id"])
+            call_state.update(filtered)
             if live_session is not None:
                 live_session.state = call_state
 
@@ -733,16 +747,51 @@ async def conversation_relay_ws(ws: WebSocket):
             turn_run_id = uuid.uuid4()
             turn_idx = (metrics.responses_completed + 1) if metrics is not None else 1
             updated_state = await orchestrator.run_turn(
-                call_state,
+                state_snapshot,
                 user_text,
                 on_token=on_token,
                 on_state_commit=on_state_commit,
                 run_id=turn_run_id,
                 turn_index=turn_idx,
             )
-            call_state = updated_state
             if live_session is not None:
-                live_session.state = call_state
+                async with live_session.state_lock:
+                    merged_state: ClaimAgentState = dict(updated_state)
+                    if len(live_session.photos) > pre_photo_count:
+                        merged_state["photo_evidence_status"] = "attached"
+                        merged_state["photo_decision_made"] = True
+                        if (
+                            not merged_state.get("submitted_claim_id")
+                            and not merged_state.get("draft_claim_id")
+                            and live_session.state.get("draft_claim_id")
+                        ):
+                            merged_state["draft_claim_id"] = live_session.state["draft_claim_id"]
+                        if not merged_state.get("submitted_claim_id"):
+                            merged_state["confirmation_digest"] = None
+                            merged_state["summary_read_back"] = False
+                        live_hist = list(live_session.state.get("history") or [])
+                        merged_hist = list(merged_state.get("history") or [])
+                        existing_pairs = {
+                            (m.get("role"), m.get("content")) for m in merged_hist
+                        }
+                        for idx, msg in enumerate(live_hist):
+                            if "[VERIFIED_PHOTO_OBSERVATION" in (msg.get("content") or ""):
+                                pair = [msg]
+                                if (
+                                    idx + 1 < len(live_hist)
+                                    and live_hist[idx + 1].get("role") == "assistant"
+                                ):
+                                    pair.append(live_hist[idx + 1])
+                                for item in pair:
+                                    key = (item.get("role"), item.get("content"))
+                                    if key not in existing_pairs:
+                                        merged_hist.append(item)
+                                        existing_pairs.add(key)
+                        merged_state["history"] = merged_hist
+                    call_state = merged_state
+                    live_session.state = call_state
+            else:
+                call_state = updated_state
 
             full_reply = (call_state.get("reply_text") or "").strip()
             should_end = bool(call_state.get("end_call", False))
@@ -840,10 +889,18 @@ async def conversation_relay_ws(ws: WebSocket):
                 full_reply,
             )
 
+            _terminal_stages = {
+                ClaimStage.SAFETY_ESCALATION.value,
+                ClaimStage.AUTH_FAILED_CALLBACK.value,
+                ClaimStage.NOT_AUTHORIZED_CALLBACK.value,
+            }
             if should_end:
                 silence_guard.cancel()
                 await send_end()
-            else:
+            elif (
+                call_state.get("safety_status") != "unsafe"
+                and call_state.get("stage") not in _terminal_stages
+            ):
                 wrapup = (
                     call_state.get("stage") == ClaimStage.WRAP_UP.value
                     or "anything else" in full_reply.lower()
@@ -941,6 +998,27 @@ async def conversation_relay_ws(ws: WebSocket):
                 call_state["memory_context"] = mem_hints
                 caller_preview["memory_hints"] = list(mem_hints)
 
+                metrics = CallMetricsTracker(
+                    call_sid=call_sid,
+                    caller_phone=caller_phone,
+                    provider=llm.provider,
+                    model=llm.model,
+                )
+
+                async def _record_vision_usage(
+                    v_model: str, in_tok: int, cached_tok: int, out_tok: int
+                ) -> None:
+                    if metrics is None:
+                        return
+                    metrics.record_vision(
+                        model=v_model,
+                        input_tokens=in_tok,
+                        cached_tokens=cached_tok,
+                        output_tokens=out_tok,
+                    )
+                    await metrics.persist(db, ended=False)
+                    event_bus.publish("telemetry_updated", metrics.to_dict(ended=False))
+
                 live_session = LiveCallSession(
                     call_sid=call_sid,
                     caller_phone=caller_phone,
@@ -956,14 +1034,9 @@ async def conversation_relay_ws(ws: WebSocket):
                         }
                     ],
                     caller_preview=caller_preview,
+                    record_vision=_record_vision_usage,
                 )
                 call_registry.register(live_session)
-                metrics = CallMetricsTracker(
-                    call_sid=call_sid,
-                    caller_phone=caller_phone,
-                    provider=llm.provider,
-                    model=llm.model,
-                )
                 event_bus.publish("call_started", live_session.to_dashboard_dict())
 
                 logger.info(

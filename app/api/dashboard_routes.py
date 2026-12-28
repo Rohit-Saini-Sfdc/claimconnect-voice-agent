@@ -52,6 +52,7 @@ from app.services.langsmith_service import (
     normalize_langsmith_trace_url,
     warm_langsmith_project_url,
 )
+from app.agent.vision_service import MAX_IMAGE_BYTES
 from app.services.telemetry_service import list_recent_telemetry
 from app.telephony.mms_routes import process_inbound_photo
 
@@ -465,13 +466,22 @@ def build_dashboard_router(
         caller_phone: str = Form(...),
         file: UploadFile = File(...),
     ):
-        """Direct photo upload using the exact same GR-03 vision + active-call bridge as /mms."""
+        """Direct photo upload with streaming 10 MB cap + strict container/metadata validation."""
         settings = get_settings()
         db = await ensure_db(settings)
-        image_bytes = await file.read()
+        buf = bytearray()
+        while True:
+            chunk = await file.read(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > MAX_IMAGE_BYTES:
+                raise HTTPException(
+                    status_code=413, detail="Image exceeds 10 MB size limit."
+                )
         result = await process_inbound_photo(
             from_phone=caller_phone,
-            image_bytes=image_bytes,
+            image_bytes=bytes(buf),
             mime_type=file.content_type or "image/jpeg",
             message_sid=f"UI-{datetime.now(timezone.utc).strftime('%H%M%S')}",
             db=db,
@@ -481,7 +491,16 @@ def build_dashboard_router(
             vision=get_vision(settings),
         )
         if not result.get("ok"):
-            raise HTTPException(status_code=400, detail=result.get("error", "Upload failed"))
+            err_code = result.get("error_code")
+            status_map = {
+                "invalid_image": 415,
+                "limit_reached": 429,
+                "safety_escalation": 409,
+            }
+            raise HTTPException(
+                status_code=status_map.get(err_code, 400),
+                detail=result.get("error", "Upload failed"),
+            )
         return result
 
     @router.get("/api/telemetry")

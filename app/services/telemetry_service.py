@@ -78,6 +78,7 @@ MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {
     "gemini-3.5-flash-lite": {"input": 0.10, "cached": 0.025, "output": 0.40},
     "gemini-4-hydrogen": {"input": 0.15, "cached": 0.0375, "output": 0.60},
     "gemini-4-neon": {"input": 1.25, "cached": 0.31, "output": 5.00},
+    "gpt-6-luna": {"input": 0.10, "cached": 0.01, "output": 0.50},
     "gpt-4.1-mini": {"input": 0.40, "cached": 0.10, "output": 1.60},
     "gpt-4.1": {"input": 2.00, "cached": 0.50, "output": 8.00},
     "claude-sonnet-4-20250514": {"input": 3.00, "cached": 0.30, "output": 15.00},
@@ -172,6 +173,10 @@ class CallMetricsTracker:
     input_tokens: int = 0
     cached_tokens: int = 0
     output_tokens: int = 0
+    vision_calls: int = 0
+    vision_input_tokens: int = 0
+    vision_output_tokens: int = 0
+    vision_cost_usd: float = 0.0
     claim_created: bool = False
     langsmith_run_url: str | None = None
 
@@ -203,6 +208,25 @@ class CallMetricsTracker:
             else:
                 self.tools_succeeded += 1
 
+    def record_vision(
+        self,
+        *,
+        model: str,
+        input_tokens: int = 0,
+        cached_tokens: int = 0,
+        output_tokens: int = 0,
+    ) -> None:
+        self.vision_calls += 1
+        in_tok = max(0, int(input_tokens))
+        c_tok = max(0, int(cached_tokens))
+        out_tok = max(0, int(output_tokens))
+        self.vision_input_tokens += in_tok
+        self.vision_output_tokens += out_tok
+        self.vision_cost_usd = round(
+            self.vision_cost_usd + estimate_cost_usd(model, in_tok, c_tok, out_tok),
+            6,
+        )
+
     def record_interruption(self) -> None:
         self.responses_interrupted += 1
 
@@ -217,14 +241,23 @@ class CallMetricsTracker:
         return round(sum(self.ttft_samples_ms) / len(self.ttft_samples_ms), 1)
 
     @property
-    def estimated_cost_usd(self) -> float:
+    def voice_cost_usd(self) -> float:
         return estimate_cost_usd(
             self.model, self.input_tokens, self.cached_tokens, self.output_tokens
         )
 
     @property
+    def estimated_cost_usd(self) -> float:
+        return round(self.voice_cost_usd + self.vision_cost_usd, 6)
+
+    @property
     def total_tokens(self) -> int:
-        return self.input_tokens + self.output_tokens
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.vision_input_tokens
+            + self.vision_output_tokens
+        )
 
     @property
     def cached_pct(self) -> float:
@@ -252,6 +285,11 @@ class CallMetricsTracker:
             "cached_tokens": self.cached_tokens,
             "cached_pct": self.cached_pct,
             "output_tokens": self.output_tokens,
+            "vision_calls": self.vision_calls,
+            "vision_input_tokens": self.vision_input_tokens,
+            "vision_output_tokens": self.vision_output_tokens,
+            "vision_total_tokens": self.vision_input_tokens + self.vision_output_tokens,
+            "vision_cost_usd": self.vision_cost_usd,
             "total_tokens": self.total_tokens,
             "claim_created": self.claim_created,
             "estimated_cost_usd": self.estimated_cost_usd,
@@ -284,6 +322,10 @@ class CallMetricsTracker:
             row.input_tokens = self.input_tokens
             row.cached_tokens = self.cached_tokens
             row.output_tokens = self.output_tokens
+            row.vision_calls = self.vision_calls
+            row.vision_input_tokens = self.vision_input_tokens
+            row.vision_output_tokens = self.vision_output_tokens
+            row.vision_cost_usd = self.vision_cost_usd
             row.estimated_cost_usd = self.estimated_cost_usd
             row.langsmith_run_url = self.langsmith_run_url
             if ended:
@@ -347,6 +389,10 @@ async def list_recent_telemetry(
         )
         completed = r.responses_completed or 0
         interrupted = r.responses_interrupted or 0
+        v_calls = r.vision_calls or 0
+        v_in = r.vision_input_tokens or 0
+        v_out = r.vision_output_tokens or 0
+        v_cost = round(float(r.vision_cost_usd or 0.0), 6)
         result.append(
             {
                 "call_sid": r.call_sid,
@@ -369,7 +415,12 @@ async def list_recent_telemetry(
                 if (r.input_tokens or 0) > 0
                 else 0.0,
                 "output_tokens": r.output_tokens,
-                "total_tokens": (r.input_tokens or 0) + (r.output_tokens or 0),
+                "vision_calls": v_calls,
+                "vision_input_tokens": v_in,
+                "vision_output_tokens": v_out,
+                "vision_total_tokens": v_in + v_out,
+                "vision_cost_usd": v_cost,
+                "total_tokens": (r.input_tokens or 0) + (r.output_tokens or 0) + v_in + v_out,
                 "claim_created": claim_num is not None,
                 "claim_number": claim_num,
                 "call_outcome": call_outcome,

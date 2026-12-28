@@ -21,6 +21,7 @@ Used By:
     - `app/main.py`, `app/telephony/mms_routes.py`, and `app/api/dashboard_routes.py`.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -81,6 +82,8 @@ class LiveCallSession:
     transcript: list[dict[str, Any]] = field(default_factory=list)
     photos: list[dict[str, Any]] = field(default_factory=list)
     caller_preview: dict[str, Any] = field(default_factory=dict)
+    state_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    record_vision: Callable[[str, int, int, int], Awaitable[None]] | None = None
 
     def to_dashboard_dict(self) -> dict[str, Any]:
         return {

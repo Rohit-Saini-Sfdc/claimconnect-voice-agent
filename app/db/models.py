@@ -210,6 +210,16 @@ class PhotoEvidence(Base):
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
+class PhotoUploadReservation(Base):
+    """Short-lived atomic upload slot reservation enforced BEFORE Vision API calls."""
+
+    __tablename__ = "photo_upload_reservations"
+
+    reservation_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scope_key: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 class GuardrailAuditEvent(Base):
     __tablename__ = "guardrail_audit_events"
 
@@ -253,5 +263,9 @@ class CallTelemetry(Base):
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    vision_calls: Mapped[int] = mapped_column(Integer, default=0)
+    vision_input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    vision_output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    vision_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     estimated_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     langsmith_run_url: Mapped[str | None] = mapped_column(String(512), nullable=True)

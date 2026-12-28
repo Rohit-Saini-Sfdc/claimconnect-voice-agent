@@ -27,8 +27,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from collections.abc import AsyncIterator
 import logging
+from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import inspect as sa_inspect, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -40,6 +41,27 @@ from sqlalchemy.pool import StaticPool
 from app.db.models import Base
 
 logger = logging.getLogger("claimconnect.db")
+
+_CALL_TELEMETRY_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("vision_calls", "INTEGER DEFAULT 0"),
+    ("vision_input_tokens", "INTEGER DEFAULT 0"),
+    ("vision_output_tokens", "INTEGER DEFAULT 0"),
+    ("vision_cost_usd", "FLOAT DEFAULT 0.0"),
+)
+
+
+def _apply_idempotent_column_migrations(sync_conn: Any) -> None:
+    """Safely add newly introduced columns on existing SQLite/PostgreSQL databases."""
+    inspector = sa_inspect(sync_conn)
+    if "call_telemetry" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("call_telemetry")}
+    for col_name, col_ddl in _CALL_TELEMETRY_MIGRATIONS:
+        if col_name not in existing:
+            sync_conn.execute(
+                text(f"ALTER TABLE call_telemetry ADD COLUMN {col_name} {col_ddl}")
+            )
+            logger.info("Migrated call_telemetry: added column %s", col_name)
 
 
 def normalize_database_url(raw_url: str) -> str:
@@ -94,6 +116,7 @@ class Database:
                 logger.warning("pgvector extension not enabled: %s", exc)
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_apply_idempotent_column_migrations)
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
